@@ -7,7 +7,7 @@
 
 import os, json, base64, binascii, hashlib, shutil, csv, re, math
 import http.client
-from datetime import datetime
+from datetime import date, datetime
 from urllib.parse import urlsplit
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.exceptions import InvalidTag
@@ -398,11 +398,12 @@ def _write(path, data: bytes):
         pass
 
 
-def save_user_data(identity, vault_data, selected_endpoints, gov_linked) -> bool:
+def save_user_data(identity, vault_data, selected_endpoints, gov_linked, exam_deadlines=None) -> bool:
     try:
         uid = user_id(identity)
         payload = {"vault_data": vault_data, "selected_endpoints": selected_endpoints,
-                   "gov_linked": gov_linked, "saved_at": datetime.now().isoformat()}
+                   "gov_linked": gov_linked, "exam_deadlines": exam_deadlines or {},
+                   "saved_at": datetime.now().isoformat()}
         _write(os.path.join(_dir(uid), "profile.bin"),
                _enc(uid, json.dumps(payload, ensure_ascii=False).encode(), "profile"))
         return True
@@ -1446,13 +1447,14 @@ _defaults = {
 for _k, _v in _defaults.items():
     if _k not in st.session_state:
         st.session_state[_k] = _v
+st.session_state.setdefault("exam_deadlines", {})
 
 
 def persistent_storage_blocker():
     if not _has_persistent_account():
         return "Temporary guest sessions are not saved. Sign in with Google or an email account."
     if not st.session_state.get("consent"):
-        return "Enable encrypted-storage consent in the sidebar to save your profile and documents."
+        return "Enable the encrypted-storage consent below to save your profile and documents."
     if not VAULT_READY:
         return "Encrypted storage is unavailable because the vault key is not configured."
     return ""
@@ -1481,6 +1483,7 @@ def persist():
         st.session_state.vault_data,
         st.session_state.selected_endpoints,
         st.session_state.gov_linked,
+        st.session_state.exam_deadlines,
     )
     st.session_state.vault_save_status = (
         "Your academic profile is saved in the encrypted vault."
@@ -1505,6 +1508,7 @@ def finish_login(email, name, vault_identity=None):
         st.session_state.vault_data = saved["vault_data"]
         st.session_state.selected_endpoints = saved.get("selected_endpoints", [])
         st.session_state.gov_linked = saved.get("gov_linked", False)
+        st.session_state.exam_deadlines = saved.get("exam_deadlines", {})
         st.session_state.consent = True
         st.session_state.vault_save_status = "Previously saved records loaded from the encrypted vault."
         st.session_state.vault_load_status = ""
@@ -1994,12 +1998,7 @@ with st.sidebar:
     # --- Privacy (DPDP Act 2023) ---
     st.markdown("---")
     st.markdown("**🔒 Your data & privacy**")
-    st.checkbox(
-        "I consent to UniSync storing my data (encrypted) so I can autofill forms",
-        key="consent",
-        on_change=persist,
-        disabled=not _has_persistent_account(),
-    )
+    st.caption("Enable encrypted-storage consent in Step 3 beside your document uploads.")
     if st.session_state.get("vault_load_status"):
         st.error(st.session_state.vault_load_status)
     if not _has_persistent_account():
@@ -2130,7 +2129,7 @@ with col2:
     <b>IIT/NIT/IIIT:</b> JoSAA, CSAB, JAC Delhi<br>
     <b>State:</b> REAP, WBJEE, MHT-CET, KCET<br>
     <b>Private:</b> LNMIIT, Thapar, VIT, SRM, Manipal<br>
-    <b>Jobs:</b> UPSC Interview, SSC Document Verification
+    <b>Jobs:</b> Railway, Patwari, Bank PO, Police, SSC, IBPS/SBI
     </div>
     </div>
     """, unsafe_allow_html=True)
@@ -2155,10 +2154,49 @@ COUNSELING_LIST = {
     "IIT, NIT, IIIT Counseling": ["JoSAA - IIT, NIT, IIIT, GFTI", "CSAB Special Round", "JAC Delhi - DTU, NSUT, IIIT Delhi", "JAC Chandigarh - PEC, UIET"],
     "State Engineering Counseling": ["REAP Rajasthan - Govt & Pvt Colleges Rajasthan - RTU, JECRC, SKIT, Poornima, Arya", "WBJEE - Jadavpur University - State Colleges", "MHT-CET CAP - Govt Colleges Maharashtra - COEP, VJTI", "KCET - Karnataka - Govt & Pvt Colleges", "COMEDK Karnataka", "UPTAC - AKTU UP", "MP DTE", "Haryana HSTES", "Gujarat ACPC"],
     "Private University Counseling": ["LNMIIT Jaipur Counseling", "Thapar Patiala Counseling", "VIT Vellore Counseling", "SRM Chennai Counseling", "Manipal University Counseling", "Nirma University Counseling", "Jaypee Noida Counseling", "Bennett University Counseling"],
+    "Government Jobs & Recruitment": ["Railway Recruitment (RRB)", "Patwari / Revenue Recruitment (Rajasthan)", "Bank PO (IBPS)", "SBI PO", "Police Recruitment (Rajasthan)", "SSC Recruitment (CGL / CHSL)", "Other Bank Exams (IBPS / RBI)"],
 }
-EXAM_DATES = {
-    # Keep empty until current-cycle dates can be fetched from official sources.
-}
+deadline_options = list(dict.fromkeys(
+    exam for exam_list in (*EXAM_LIST.values(), *COUNSELING_LIST.values())
+    for exam in exam_list
+))
+with st.expander("📅 Set or update official exam and application dates", expanded=False):
+    st.caption(
+        "Enter dates from the official portal; dates are not live-synced. "
+        "Red means the date is within 7 days or has passed; yellow means it is upcoming."
+    )
+    with st.form("exam_deadline_form"):
+        deadline_exam = st.selectbox(
+            "Exam or recruitment portal",
+            deadline_options,
+            key="deadline_exam_choice",
+        )
+        saved_deadline = st.session_state.exam_deadlines.get(deadline_exam)
+        try:
+            current_deadline = date.fromisoformat(saved_deadline) if saved_deadline else None
+        except (TypeError, ValueError):
+            st.error(f"The saved date for {deadline_exam} is invalid. Choose a new date to replace it.")
+            current_deadline = None
+        deadline_value = st.date_input(
+            "Official application deadline or exam date",
+            value=current_deadline,
+            key=f"deadline_date_{deadline_exam}",
+            help="Use the date shown on the exam or recruitment authority's official portal.",
+        )
+        save_deadline = st.form_submit_button("Save official date")
+    if save_deadline:
+        if deadline_value is None:
+            st.session_state.exam_deadlines.pop(deadline_exam, None)
+            st.info(f"Removed the saved date for {deadline_exam}.")
+        else:
+            st.session_state.exam_deadlines[deadline_exam] = deadline_value.isoformat()
+            st.success(f"Saved {deadline_value.strftime('%d %b %Y')} for {deadline_exam}.")
+        if not persist():
+            st.warning(
+                st.session_state.get("vault_save_status")
+                or "This date is saved for this session only. Enable encrypted storage to keep it."
+            )
+
 cur = EXAM_LIST if st.session_state.application_type == "EXAM" else COUNSELING_LIST
 if not st.session_state.application_type:
     cur = EXAM_LIST
@@ -2183,27 +2221,35 @@ for rs in range(0, len(cats), 4):
             for ex in exams:
                 sel = ex in st.session_state.selected_endpoints
                 dot = "🟢" if sel else "⚪"
-                date_str = EXAM_DATES.get(ex, "")
-                if "Closing" in date_str:
-                    badge_bg = "#fef2f2"; badge_color = "#dc2626"; border = "#fecaca"
-                elif "Open till" in date_str or "Open" in date_str:
-                    badge_bg = "#f0fdf4"; badge_color = "#15803d"; border = "#bbf7d0"
-                elif "June" in date_str or "July" in date_str or "Upcoming" in date_str:
-                    badge_bg = "#fffbeb"; badge_color = "#d97706"; border = "#fde68a"
-                else:
-                    badge_bg = "#eff6ff"; badge_color = "#1e40af"; border = "#bfdbfe"
-
-                c_chk, c_date = st.columns([3.2, 1.8])
-                with c_chk:
-                    already_one_selected = len(st.session_state.selected_endpoints) >= 1 and ex not in st.session_state.selected_endpoints
-                    if already_one_selected:
-                        st.checkbox(f"{dot} {ex} ⛔ Only 1 allowed - Deselect {st.session_state.selected_endpoints[0]} first", value=False, key=f"chk_{cat}_{ex}_{rs}_{ci}_{date_str[:2]}", disabled=True)
-                        checked = False
+                date_label = ""
+                deadline_text = st.session_state.exam_deadlines.get(ex)
+                if deadline_text:
+                    exam_date = date.fromisoformat(deadline_text)
+                    days_remaining = (exam_date - date.today()).days
+                    if days_remaining < 0:
+                        date_label = f"🔴 Past · {exam_date.strftime('%d %b')}"
+                    elif days_remaining <= 7:
+                        due_text = "Due today" if days_remaining == 0 else f"Due in {days_remaining}d"
+                        date_label = f"🔴 {due_text} · {exam_date.strftime('%d %b')}"
                     else:
-                        checked = st.checkbox(f"{dot} {ex}", value=sel, key=f"chk_{cat}_{ex}_{rs}_{ci}_{date_str[:2]}")
-                with c_date:
-                    if date_str:
-                        st.markdown(f"""<div style="background:{badge_bg};color:{badge_color};border:1px solid {border};font-size:0.6rem;font-weight:600;padding:2px 6px;border-radius:10px;text-align:center;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{date_str}</div>""", unsafe_allow_html=True)
+                        date_label = f"🟡 Upcoming · {exam_date.strftime('%d %b')}"
+
+                exam_label = f"{dot} {ex}" + (f"  {date_label}" if date_label else "")
+                already_one_selected = len(st.session_state.selected_endpoints) >= 1 and ex not in st.session_state.selected_endpoints
+                if already_one_selected:
+                    st.checkbox(
+                        f"{exam_label} ⛔ Only 1 allowed - Deselect {st.session_state.selected_endpoints[0]} first",
+                        value=False,
+                        key=f"chk_{cat}_{ex}_{rs}_{ci}",
+                        disabled=True,
+                    )
+                    checked = False
+                else:
+                    checked = st.checkbox(
+                        exam_label,
+                        value=sel,
+                        key=f"chk_{cat}_{ex}_{rs}_{ci}",
+                    )
 
                 if checked and ex not in st.session_state.selected_endpoints:
                     st.session_state.selected_endpoints = [ex]
@@ -2219,6 +2265,20 @@ if st.session_state.selected_endpoints:
 # ---------------- STEP 3 ----------------
 st.markdown('---')
 st.markdown('## Step 3: Checklist / Documents')
+
+st.markdown("#### 🔒 Save your uploads")
+st.checkbox(
+    "I consent to save my profile and uploads in encrypted storage across logins",
+    key="consent",
+    on_change=persist,
+    disabled=not _has_persistent_account(),
+    help="Google sign-in verifies your identity but does not itself permit UniSync to store documents.",
+)
+if _has_persistent_account():
+    st.caption(
+        "Your files are encrypted and saved on the app server, not to Google Drive. "
+        "A hosted deployment needs persistent server storage to retain files after server restarts."
+    )
 
 storage_blocker = persistent_storage_blocker()
 if storage_blocker:
@@ -2675,7 +2735,14 @@ URL_MAP = {
     "Manipal University Counseling": "https://apply.manipal.edu",
     "Nirma University Counseling": "https://admissions.nirmauni.ac.in",
     "Jaypee Noida Counseling": "https://www.jiit.ac.in",
-    "Bennett University Counseling": "https://applications.bennett.edu.in"
+    "Bennett University Counseling": "https://applications.bennett.edu.in",
+    "Railway Recruitment (RRB)": "https://www.rrbapply.gov.in/",
+    "Patwari / Revenue Recruitment (Rajasthan)": "https://rssb.rajasthan.gov.in/",
+    "Bank PO (IBPS)": "https://www.ibps.in/",
+    "SBI PO": "https://sbi.co.in/web/careers",
+    "Police Recruitment (Rajasthan)": "https://police.rajasthan.gov.in/",
+    "SSC Recruitment (CGL / CHSL)": "https://ssc.gov.in/",
+    "Other Bank Exams (IBPS / RBI)": "https://www.ibps.in/",
 }
 DIRECT_MAP = {
     "JEE Main": "https://jeemain.nta.nic.in/",
@@ -2708,6 +2775,13 @@ DIRECT_MAP = {
     "KCET - Karnataka - Govt & Pvt Colleges": "https://cetonline.karnataka.gov.in/",
     "LNMIIT Jaipur Counseling": "https://lnmiit.ac.in/",
     "Thapar Patiala Counseling": "https://admission.thapar.edu/",
+    "Railway Recruitment (RRB)": "https://www.rrbapply.gov.in/",
+    "Patwari / Revenue Recruitment (Rajasthan)": "https://rssb.rajasthan.gov.in/",
+    "Bank PO (IBPS)": "https://www.ibps.in/",
+    "SBI PO": "https://sbi.co.in/web/careers",
+    "Police Recruitment (Rajasthan)": "https://police.rajasthan.gov.in/",
+    "SSC Recruitment (CGL / CHSL)": "https://ssc.gov.in/",
+    "Other Bank Exams (IBPS / RBI)": "https://opportunities.rbi.org.in/Scripts/Vacancies.aspx",
 }
 
 
