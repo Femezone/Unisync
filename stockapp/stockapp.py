@@ -938,17 +938,13 @@ def show_statements(data):
 
 
 oidc_user = getattr(st, "user", None)
-if (
-    not st.session_state.stock_logged_in
-    and oidc_user is not None
-    and getattr(oidc_user, "is_logged_in", False)
-):
+if oidc_user is not None and getattr(oidc_user, "is_logged_in", False):
     oidc_email = normalize_account_email(getattr(oidc_user, "email", ""))
     if oidc_email:
-        st.session_state.stock_logged_in = True
-        st.session_state.stock_user_email = oidc_email
-    else:
-        st.error("Your Google account did not provide a valid email address.")
+        if not st.session_state.stock_logged_in or st.session_state.stock_user_email != oidc_email:
+            st.session_state.stock_logged_in = True
+            st.session_state.stock_user_email = oidc_email
+            st.rerun()
 
 if not st.session_state.stock_logged_in:
     st.subheader("Sign in to save your portfolio")
