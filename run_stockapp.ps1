@@ -5,5 +5,5 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Set-Location (Join-Path $PSScriptRoot "stockapp")
-& py -3.14 -m streamlit run stockapp.py --server.port 8501 --secrets.files $secretsFile
+& py -3.14 -m streamlit run stockapp.py --server.port 8502 --secrets.files $secretsFile
 exit $LASTEXITCODE
