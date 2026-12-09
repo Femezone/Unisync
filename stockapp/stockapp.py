@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 from ai_desk_ui import render_ai_trading_desk
 
 
-st.set_page_config(page_title="India Stock Dashboard", page_icon="📈", layout="wide")
+st.set_page_config(page_title="India Stock Dashboard", page_icon="📈", layout="wide", initial_sidebar_state="expanded")
 st.markdown("""
 <style>
     /* Remove unnecessary top whitespace & padding */
@@ -31,49 +31,105 @@ st.markdown("""
         max-width: 95% !important;
     }
     
-    /* Hide Deploy button & Streamlit header decorations */
-    .stDeployButton, [data-testid="stToolbarActions"], header[data-testid="stHeader"] {
+    /* Hide Streamlit decorations — but NEVER the whole header: in
+       Streamlit 1.66 the sidebar expand button (stExpandSidebarButton)
+       lives inside stHeader, so display:none on the header strands a
+       collapsed sidebar with no way back. Hide only the right-side
+       toolbar actions and make the header transparent/empty. */
+    .stDeployButton, .stAppDeployButton, [data-testid="stAppDeployButton"],
+    [data-testid="stToolbarActions"], [data-testid="stMainMenu"] {
         display: none !important;
     }
+    header[data-testid="stHeader"] {
+        background: transparent !important;
+        pointer-events: none !important;
+    }
+    /* Keep the expand button visible & clickable even though the header
+       itself is transparent/non-interactive. */
+    header[data-testid="stHeader"] [data-testid="stExpandSidebarButton"],
+    header[data-testid="stHeader"] [data-testid="stSidebarCollapsedControl"] {
+        pointer-events: auto !important;
+        background: #ffffff !important;
+        border: 1px solid #e2e8f0 !important;
+        border-radius: 0.5rem !important;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12) !important;
+    }
     
-    /* Global Compact & Sleek Financial Dashboard Typography */
-    html, body, [class*="css"] {
-        font-size: 14px;
+    /* ---------- Unified professional font system (left + right) ----------
+       Base      : 15px / #1e293b  (main content)
+       Sidebar   : 14px           (slightly smaller, calmer panel)
+       Headings  : 28 / 20 / 17 / 15px, slate-900
+       Captions  : 13px / slate-500, metrics 20px value + 12px label  */
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+    html, body, [class*="css"], .stApp {
+        font-family: 'Inter', 'Segoe UI', system-ui, sans-serif !important;
+        font-size: 15px !important;
+        color: #1e293b !important;
+    }
+    [data-testid="stSidebar"], [data-testid="stSidebar"] * {
+        font-family: 'Inter', 'Segoe UI', system-ui, sans-serif !important;
+        font-size: 14px !important;
+    }
+    [data-testid="stSidebar"] p,
+    [data-testid="stSidebar"] li {
+        color: #334155 !important;
+        line-height: 1.45 !important;
     }
     
     /* Headers & Title sizing */
-    h1 {
-        font-size: 1.8rem !important;
+    h1, [data-testid="stTitle"] h1 {
+        font-size: 1.75rem !important;
         font-weight: 700 !important;
-        margin-bottom: 0.2rem !important;
+        letter-spacing: -0.02em !important;
+        color: #0f172a !important;
+        margin-bottom: 0.25rem !important;
     }
     h2 {
-        font-size: 1.4rem !important;
+        font-size: 1.25rem !important;
         font-weight: 600 !important;
-        margin-top: 0.5rem !important;
+        color: #0f172a !important;
+        margin-top: 0.75rem !important;
+        margin-bottom: 0.35rem !important;
     }
     h3, .stSubheader {
-        font-size: 1.15rem !important;
+        font-size: 1.06rem !important;
         font-weight: 600 !important;
+        color: #1e293b !important;
     }
     h4 {
-        font-size: 1.0rem !important;
+        font-size: 0.94rem !important;
         font-weight: 600 !important;
+        color: #334155 !important;
+    }
+    [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p {
+        font-size: 0.81rem !important;
+        line-height: 1.45 !important;
+        color: #64748b !important;
     }
     
     /* Metrics display */
     [data-testid="stMetricValue"] {
         font-size: 1.25rem !important;
         font-weight: 700 !important;
+        color: #0f172a !important;
     }
     [data-testid="stMetricLabel"] {
-        font-size: 0.8rem !important;
+        font-size: 0.75rem !important;
+        font-weight: 500 !important;
+        letter-spacing: 0.02em !important;
         color: #64748b !important;
     }
+    [data-testid="stMetricDelta"] { font-size: 0.81rem !important; }
 
-    /* Dataframe tables */
-    .stDataFrame {
-        font-size: 0.85rem !important;
+    /* Dataframe tables + inputs */
+    .stDataFrame { font-size: 0.875rem !important; }
+    .stButton > button, .stSelectbox label, .stTextInput label,
+    .stRadio label, .stNumberInput label {
+        font-size: 0.94rem !important;
+    }
+    [data-testid="stSidebar"] .stButton > button {
+        font-size: 0.875rem !important;
+        font-weight: 600 !important;
     }
 
     /* Replace default swimming runner icon with modern spinner */
@@ -103,18 +159,149 @@ st.markdown("""
     [data-testid="stSidebar"] {
         padding-top: 1.5rem !important;
     }
+
+    /* Primary alert (research disclaimer) is now in an expander; keep any
+       remaining alerts compact. */
+    .stAlert {
+        padding: 0.55rem 0.8rem !important;
+    }
+
+    /* Sidebar navigation: turn the radio list into pill-style nav items.
+       Scoped to this widget's key class so other radios are unaffected. */
+    .st-key-stock_dashboard_nav [data-testid="stRadio"] > div {
+        gap: 2px !important;
+    }
+    .st-key-stock_dashboard_nav [data-testid="stRadio"] label {
+        padding: 0.45rem 0.7rem !important;
+        border-radius: 0.5rem !important;
+        margin-bottom: 0.1rem !important;
+        cursor: pointer !important;
+        transition: background-color 0.15s ease !important;
+    }
+    .st-key-stock_dashboard_nav [data-testid="stRadio"] label:hover {
+        background-color: #eff6ff !important;
+    }
+    .st-key-stock_dashboard_nav [data-testid="stRadio"] label:has(input:checked) {
+        background-color: #2563eb !important;
+    }
+    .st-key-stock_dashboard_nav [data-testid="stRadio"] label:has(input:checked) p {
+        color: #ffffff !important;
+        font-weight: 600 !important;
+    }
+    /* Hide the radio circles; the pill highlight shows the selection. */
+    .st-key-stock_dashboard_nav [data-testid="stRadio"] svg {
+        display: none !important;
+    }
+
+    /* Top market-snapshot strip: small compact metrics */
+    .st-key-market_snapshot_strip [data-testid="stMetric"] {
+        background: transparent !important;
+        border: none !important;
+        padding: 0 !important;
+        margin-bottom: 0 !important;
+    }
+    .st-key-market_snapshot_strip [data-testid="stMetricLabel"] p {
+        font-size: 0.65rem !important;
+        font-weight: 600 !important;
+        letter-spacing: 0.06em !important;
+        text-transform: uppercase !important;
+        color: #64748b !important;
+        margin-bottom: 0 !important;
+    }
+    .st-key-market_snapshot_strip [data-testid="stMetricValue"] {
+        font-size: 0.98rem !important;
+        font-weight: 700 !important;
+        color: #0f172a !important;
+        line-height: 1.25 !important;
+    }
+    .st-key-market_snapshot_strip [data-testid="stMetricDelta"] {
+        font-size: 0.72rem !important;
+    }
+    .st-key-market_snapshot_strip .stButton > button {
+        padding: 0.3rem 0.5rem !important;
+        min-height: 2rem !important;
+        font-size: 0.8rem !important;
+        font-weight: 600 !important;
+        line-height: 1.2 !important;
+        white-space: nowrap !important;
+    }
+    .st-key-market_snapshot_strip [data-testid="stVerticalBlockBorderWrapper"] {
+        padding: 0.55rem 0.75rem !important;
+    }
 </style>
 """, unsafe_allow_html=True)
 
-st.title("India Stock Market Dashboard")
-st.caption(
-    "NSE/BSE watchlist, portfolio tracker, technical charts, company financials, "
-    "news context, and IPO calendar."
-)
-st.warning(
-    "For research and education only. Yahoo Finance data can be delayed, incomplete, "
-    "or unavailable. Signals and scenario ranges are not investment advice or predictions."
-)
+@st.cache_data(ttl=45, show_spinner=False)
+def get_market_snapshot(ticker):
+    history = yf.Ticker(ticker).history(period="5d", interval="5m", auto_adjust=False)
+    if history.empty or history["Close"].dropna().empty:
+        history = yf.Ticker(ticker).history(period="5d", interval="1d", auto_adjust=False)
+        if history.empty or history["Close"].dropna().empty:
+            return None
+        close = history["Close"].dropna()
+        latest = float(close.iloc[-1])
+        previous = float(close.iloc[-2]) if len(close) > 1 else latest
+        quote_timestamp = close.index[-1]
+        interval = "Latest available daily close"
+    else:
+        close = history["Close"].dropna()
+        session_dates = pd.Index(close.index.date).unique()
+        latest_session = session_dates[-1]
+        latest_session_close = close[pd.Index(close.index.date) == latest_session]
+        latest = float(latest_session_close.iloc[-1])
+        earlier_sessions = close[pd.Index(close.index.date) < latest_session]
+        previous = float(earlier_sessions.iloc[-1]) if not earlier_sessions.empty else latest
+        quote_timestamp = latest_session_close.index[-1]
+        interval = "Latest available 5-minute bar"
+    return {
+        "price": latest,
+        "change": latest - previous,
+        "change_pct": (latest - previous) / previous * 100 if previous else 0,
+        "timestamp": quote_timestamp,
+        "interval": interval,
+    }
+
+
+# Compact market snapshot strip shown at the top of the main area
+# (title row, right side on wide screens). Auto-refreshes every 60s.
+@st.fragment(run_every="60s")
+def render_market_snapshot_strip():
+    indices = [
+        ("NIFTY 50", "^NSEI"),
+        ("SENSEX", "^BSESN"),
+        ("NIFTY BANK", "^NSEBANK"),
+    ]
+    with st.container(key="market_snapshot_strip", border=True):
+        cols = st.columns([1, 1, 1, 0.6])
+        for column, (label, ticker) in zip(cols, indices):
+            try:
+                snapshot = get_market_snapshot(ticker)
+            except Exception as exc:
+                snapshot = None
+                column.metric(label, "Unavailable", f"({type(exc).__name__})")
+            if snapshot:
+                column.metric(label, f"{snapshot['price']:,.2f}", f"{snapshot['change_pct']:+.2f}%")
+            elif snapshot is None:
+                column.metric(label, "Unavailable")
+        if cols[3].button("↻ Refresh", key="refresh_market_data", help="Refresh all market data", width="stretch"):
+            get_stock_full.clear()
+            get_market_snapshot.clear()
+            get_live_quotes.clear()
+            get_intraday_history.clear()
+            get_top_market_caps.clear()
+            get_upcoming_ipos.clear()
+            st.rerun(scope="app")
+
+
+title_col, snapshot_col = st.columns([1.9, 1.6])
+with title_col:
+    st.title("India Stock Market Dashboard")
+    st.caption(
+        "NSE/BSE watchlist, portfolio tracker, technical charts, company financials, "
+        "news context, and IPO calendar."
+    )
+with snapshot_col:
+    render_market_snapshot_strip()
 
 if "custom_holdings" not in st.session_state:
     st.session_state.custom_holdings = []
@@ -159,17 +346,14 @@ def database_connection(path):
 @st.cache_data(ttl=60, show_spinner=False)
 def search_live(query):
     query = query.strip()
-    if len(query) < 1:
-        return []
-    
-    # If query is short, fetch a broad list of top Indian stocks or fetch directly
-    params = {"q": query, "quotesCount": 100, "newsCount": 0}
+    # Yahoo's search endpoint returns nothing for 1-2 character queries
+    # (verified live), so don't waste a request on them.
     if len(query) < 3:
-        params["q"] = query + " "
+        return []
 
     response = requests.get(
         "https://query2.finance.yahoo.com/v1/finance/search",
-        params=params,
+        params={"q": query, "quotesCount": 100, "newsCount": 0},
         headers={"User-Agent": "Mozilla/5.0"},
         timeout=10,
     )
@@ -200,7 +384,11 @@ def update_stock_search():
     st.session_state.stock_search_error = ""
     if "stock_search_result" in st.session_state:
         del st.session_state["stock_search_result"]
-    if len(query) < 1:
+    if len(query) < 3:
+        if query:
+            st.session_state.stock_search_error = (
+                "Type at least 3 characters to search NSE/BSE stocks."
+            )
         return
     try:
         st.session_state.stock_search_results = search_live(query)
@@ -553,35 +741,7 @@ def get_stock_full(ticker, include_details=True):
     }
 
 
-@st.cache_data(ttl=45, show_spinner=False)
-def get_market_snapshot(ticker):
-    history = yf.Ticker(ticker).history(period="5d", interval="5m", auto_adjust=False)
-    if history.empty or history["Close"].dropna().empty:
-        history = yf.Ticker(ticker).history(period="5d", interval="1d", auto_adjust=False)
-        if history.empty or history["Close"].dropna().empty:
-            return None
-        close = history["Close"].dropna()
-        latest = float(close.iloc[-1])
-        previous = float(close.iloc[-2]) if len(close) > 1 else latest
-        quote_timestamp = close.index[-1]
-        interval = "Latest available daily close"
-    else:
-        close = history["Close"].dropna()
-        session_dates = pd.Index(close.index.date).unique()
-        latest_session = session_dates[-1]
-        latest_session_close = close[pd.Index(close.index.date) == latest_session]
-        latest = float(latest_session_close.iloc[-1])
-        earlier_sessions = close[pd.Index(close.index.date) < latest_session]
-        previous = float(earlier_sessions.iloc[-1]) if not earlier_sessions.empty else latest
-        quote_timestamp = latest_session_close.index[-1]
-        interval = "Latest available 5-minute bar"
-    return {
-        "price": latest,
-        "change": latest - previous,
-        "change_pct": (latest - previous) / previous * 100 if previous else 0,
-        "timestamp": quote_timestamp,
-        "interval": interval,
-    }
+
 
 
 @st.cache_data(ttl=30, show_spinner=False)
@@ -1173,50 +1333,80 @@ if st.session_state.stock_profile_loaded_for != st.session_state.stock_user_emai
     st.session_state.ai_execution_log = ai_execution_log
     st.session_state.stock_profile_loaded_for = st.session_state.stock_user_email
 
-account_col, logout_col = st.columns([5, 1], vertical_alignment="center")
-account_col.caption(f"Signed in as {st.session_state.stock_user_email} · portfolio is saved to your account")
-if logout_col.button("Log out", key="stock_logout"):
-    st.session_state.stock_logged_in = False
-    st.session_state.stock_user_email = ""
-    st.session_state.stock_profile_loaded_for = ""
-    st.session_state.custom_holdings = []
-    st.session_state.personal_watchlist = []
-    st.session_state.realized_pnl = 0.0
-    st.session_state.trade_history = []
-    st.session_state.ai_execution_log = []
-    if oidc_user is not None and getattr(oidc_user, "is_logged_in", False):
-        st.logout()
-    st.rerun()
-
-# ========= Main-page stock search and portfolio controls =========
-st.subheader("Find stocks")
-st.caption("Type at least 3 characters to find matching NSE/BSE stocks.")
-st.text_input(
-    "Company or ticker",
-    placeholder="e.g. Reliance, TCS, INFY",
-    key="stock_search",
-    on_change=update_stock_search,
+# Left Sidebar Navigation for Sections.
+# Display labels carry emojis; the mapping keeps the section logic below
+# comparing against the plain names it already uses.
+# NOTE: this must run before the search/trade block below, because that
+# block is only rendered on the Portfolio page.
+SECTION_LABELS = {
+    "Portfolio": "💼 Portfolio",
+    "AI Trading Desk": "🤖 AI Trading Desk",
+    "My watchlist": "⭐ My watchlist",
+    "Market leaders": "🏆 Market leaders",
+    "Company analysis": "📈 Company analysis",
+    "Scenarios & IPOs": "🎲 Scenarios & IPOs",
+    "News": "📰 News",
+}
+selected_label = st.sidebar.radio(
+    "📊 Dashboard Navigation",
+    list(SECTION_LABELS.values()),
+    key="stock_dashboard_nav",
+)
+selected_section = next(
+    name for name, label in SECTION_LABELS.items() if label == selected_label
 )
 
-if st.session_state.stock_search_error:
-    st.info(st.session_state.stock_search_error)
+# Account block at the bottom of the sidebar: just the email + Log out.
+with st.sidebar:
+    st.markdown("---")
+    st.caption(f"👤 {st.session_state.stock_user_email}")
+    if st.button("Log out", key="stock_logout", width="stretch"):
+        st.session_state.stock_logged_in = False
+        st.session_state.stock_user_email = ""
+        st.session_state.stock_profile_loaded_for = ""
+        st.session_state.custom_holdings = []
+        st.session_state.personal_watchlist = []
+        st.session_state.realized_pnl = 0.0
+        st.session_state.trade_history = []
+        st.session_state.ai_execution_log = []
+        if oidc_user is not None and getattr(oidc_user, "is_logged_in", False):
+            st.logout()
+        st.rerun()
 
-search_results = st.session_state.stock_search_results
-if search_results:
-    result_labels = {
-        f"{item['name']} · {item['symbol']} · {item['exch']}": item
-        for item in search_results
-    }
-    chosen_label = st.selectbox(
-        "Search results",
-        list(result_labels),
-        key="stock_search_result",
+# ========= Stock search and portfolio (trade) controls =========
+# These live ONLY on the Portfolio page so every other page opens straight
+# on its own main content. `selected` itself is still resolved further
+# below from session state, so other pages keep working with the stock
+# picked on Portfolio / Watchlist / Market leaders.
+if selected_section == "Portfolio":
+    st.subheader("Find stocks")
+    st.caption("Type at least 3 characters to find matching NSE/BSE stocks.")
+    st.text_input(
+        "Company or ticker",
+        placeholder="e.g. Reliance, TCS, INFY",
+        key="stock_search",
+        on_change=update_stock_search,
     )
-    st.session_state.selected_stock = result_labels[chosen_label]
+
+    if st.session_state.stock_search_error:
+        st.info(st.session_state.stock_search_error)
+
+    search_results = st.session_state.stock_search_results
+    if search_results:
+        result_labels = {
+            f"{item['name']} · {item['symbol']} · {item['exch']}": item
+            for item in search_results
+        }
+        chosen_label = st.selectbox(
+            "Search results",
+            list(result_labels),
+            key="stock_search_result",
+        )
+        st.session_state.selected_stock = result_labels[chosen_label]
 
 selected = st.session_state.selected_stock
 selected_data = None
-if selected:
+if selected and selected_section == "Portfolio":
     ticker = selected["symbol"]
     try:
         selected_data = get_live_quotes((ticker,)).get(ticker)
@@ -1334,58 +1524,6 @@ if selected:
             )
 
 
-st.subheader("Market snapshot")
-
-
-@st.fragment(run_every="60s")
-def render_market_snapshot():
-    indices = [
-        ("NIFTY 50", "^NSEI"),
-        ("SENSEX", "^BSESN"),
-        ("NIFTY BANK", "^NSEBANK"),
-    ]
-    market_cols = st.columns(len(indices))
-    for column, (label, ticker) in zip(market_cols, indices):
-        try:
-            snapshot = get_market_snapshot(ticker)
-        except Exception as exc:
-            snapshot = None
-            column.caption(f"{label}: unavailable ({type(exc).__name__})")
-        if snapshot:
-            column.metric(label, f"{snapshot['price']:,.2f}", f"{snapshot['change_pct']:+.2f}%")
-        else:
-            column.metric(label, "Unavailable")
-
-
-render_market_snapshot()
-st.caption("Snapshot refreshes every 60 seconds when the app is open. Quotes may be delayed; check your broker for tradable prices.")
-if st.button("Refresh all market data", key="refresh_market_data"):
-    get_stock_full.clear()
-    get_market_snapshot.clear()
-    get_live_quotes.clear()
-    get_intraday_history.clear()
-    get_top_market_caps.clear()
-    get_upcoming_ipos.clear()
-    st.rerun()
-
-# Left Sidebar Navigation for Sections
-selected_section = st.sidebar.radio(
-    "📊 Dashboard Navigation",
-    [
-        "Portfolio",
-        "AI Trading Desk",
-        "My watchlist",
-        "Market leaders",
-        "Company analysis",
-        "Scenarios & IPOs",
-        "News",
-    ],
-    key="stock_dashboard_nav",
-)
-
-st.sidebar.markdown("---")
-
-
 @st.fragment(run_every="60s")
 def render_portfolio():
     holdings_df = portfolio_df(st.session_state.custom_holdings)
@@ -1439,7 +1577,7 @@ elif selected_section == "My watchlist":
     st.subheader("My watchlist")
     st.caption("Save stocks to follow them. Watchlist and portfolio are kept for this browser session.")
     if not st.session_state.personal_watchlist:
-        st.info("Find a stock above and add it to your watchlist to keep it handy.")
+        st.info("Add stocks from the Portfolio page to keep them handy here.")
     else:
         watchlist_rows = []
         try:
@@ -1511,7 +1649,7 @@ elif selected_section == "Company analysis":
         + ([selected["symbol"]] if selected else [])
     ))
     if not available_tickers:
-        st.info("Search for an NSE/BSE stock above to inspect its chart and financials.")
+        st.info("Pick a stock from the Portfolio page to inspect its chart and financials.")
     else:
         analysis_ticker = st.selectbox("Company", available_tickers, key="analysis_ticker")
         try:
@@ -1596,7 +1734,7 @@ elif selected_section == "Scenarios & IPOs":
             else:
                 st.info("Not enough recent price history to calculate a scenario range.")
     else:
-        st.info("Search for a stock to view a historical-volatility scenario.")
+        st.info("Pick a stock on the Portfolio page to view a historical-volatility scenario.")
 
     st.divider()
     st.subheader("Upcoming IPO calendar")
@@ -1640,7 +1778,7 @@ elif selected_section == "News":
         + ([selected["symbol"]] if selected else [])
     ))
     if not news_tickers:
-        st.info("Search for an NSE/BSE stock to view its news and technical summary.")
+        st.info("Pick a stock on the Portfolio page to view its news and technical summary.")
     else:
         news_ticker = st.selectbox("Company news", news_tickers, key="news_ticker")
         try:

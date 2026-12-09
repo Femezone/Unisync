@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import os
 import sqlite3
 import tomllib
@@ -701,29 +702,48 @@ def render_ai_trading_desk(
         "3) Risk & Execution Manager (Zerodha Kite + Telegram & WhatsApp Alerts)"
     )
 
-    # IST market window status bar
+    # IST market window status bar — professional agent cards
+    def _agent_card(col, *, icon, name, window, value, note, accent, active=False):
+        esc = html.escape
+        pill_bg, pill_fg = ("#dcfce7", "#166534") if active else ("#f1f5f9", "#64748b")
+        col.markdown(
+            f"""
+            <div style="border:1px solid #e2e8f0;border-top:3px solid {accent};border-radius:10px;padding:12px 14px;background:#ffffff;height:100%;box-shadow:0 1px 2px rgba(15,23,42,0.04);">
+              <div style="font-size:0.72rem;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#64748b;">{icon} {esc(name)}</div>
+              <div style="font-size:0.78rem;color:#94a3b8;margin-top:2px;">{esc(window)}</div>
+              <div style="font-size:1.35rem;font-weight:700;color:#0f172a;line-height:1.2;margin-top:6px;">{esc(value)}</div>
+              <div style="margin-top:6px;">
+                <span style="display:inline-block;background:{pill_bg};color:{pill_fg};font-size:0.72rem;font-weight:600;padding:2px 8px;border-radius:999px;">{esc(note)}</span>
+              </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    agent1_active = bool(session["in_news_window"])
+    agent2_active = bool(session["in_live_market"])
     w1, w2, w3, w4 = st.columns(4)
-    w1.metric("IST Session", session["phase"], session["timestamp_ist"], border=True, height="stretch")
-    w2.metric(
-        "Agent 1: News (08:30–15:30)",
-        "ACTIVE" if session["in_news_window"] else "STANDBY",
-        "Override ON" if st.session_state.ai_force_outside_hours and not session["in_news_window"] else "Scheduled",
-        border=True,
-        height="stretch",
+    _agent_card(
+        w1, icon="🕐", name="IST Session", window="Market hours", value=session["phase"],
+        note=session["timestamp_ist"], accent="#2563eb", active=True,
     )
-    w3.metric(
-        "Agent 2: Momentum (09:15–15:30)",
-        "LIVE" if session["in_live_market"] else "STANDBY",
-        "Override ON" if st.session_state.ai_force_outside_hours and not session["in_live_market"] else "Scheduled",
-        border=True,
-        height="stretch",
+    _agent_card(
+        w2, icon="📰", name="Agent 1 · News", window="08:30–15:30 IST",
+        value="ACTIVE" if agent1_active else "STANDBY",
+        note="Override ON" if st.session_state.ai_force_outside_hours and not agent1_active else "Scheduled",
+        accent="#7c3aed", active=agent1_active,
     )
-    w4.metric(
-        "Last Scan",
-        st.session_state.ai_last_scan_ist or "Not run yet",
-        f"{len(st.session_state.alert_dispatch_log)} alerts sent",
-        border=True,
-        height="stretch",
+    _agent_card(
+        w3, icon="📈", name="Agent 2 · Momentum", window="09:15–15:30 IST",
+        value="LIVE" if agent2_active else "STANDBY",
+        note="Override ON" if st.session_state.ai_force_outside_hours and not agent2_active else "Scheduled",
+        accent="#0891b2", active=agent2_active,
+    )
+    _agent_card(
+        w4, icon="🛡️", name="Agent 3 · Risk", window="Execution & alerts",
+        value=st.session_state.ai_last_scan_ist or "Not run yet",
+        note=f"{len(st.session_state.alert_dispatch_log)} alerts sent",
+        accent="#16a34a", active=bool(st.session_state.alert_dispatch_log),
     )
 
     kite_client = _render_kite_panel()
