@@ -1425,6 +1425,120 @@ import sqlite3
 
 st.set_page_config(page_title="UniSync - One Stop Solution", page_icon="🎓", layout="wide", initial_sidebar_state="collapsed")
 
+# --- Professional EdTech UI Theme & Styling ---
+st.markdown("""
+<style>
+    /* Global font & clean background */
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+    
+    html, body, [class*="css"] {
+        font-family: 'Inter', sans-serif;
+    }
+    
+    .stApp {
+        background-color: #f8fafc;
+    }
+
+    /* Modern header banner */
+    .unisync-hero {
+        background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 100%);
+        color: white;
+        padding: 2.2rem 2.5rem;
+        border-radius: 16px;
+        margin-bottom: 2rem;
+        box-shadow: 0 10px 25px -5px rgba(37, 99, 235, 0.2);
+    }
+    .unisync-hero h1 {
+        color: white !important;
+        font-weight: 700;
+        font-size: 2.4rem;
+        margin-bottom: 0.4rem;
+    }
+    .unisync-hero p {
+        color: #e2e8f0;
+        font-size: 1.1rem;
+        margin-bottom: 0;
+    }
+
+    /* Card styling for sections */
+    div.stButton > button {
+        border-radius: 8px;
+        font-weight: 600;
+        transition: all 0.2s ease;
+    }
+    
+    div.stButton > button:hover {
+        transform: translateY(-1px);
+        box-shadow: 0 4px 12px rgba(37, 99, 235, 0.15);
+    }
+
+    /* Custom badges */
+    .badge-primary {
+        background-color: #dbeafe;
+        color: #1e40af;
+        padding: 4px 10px;
+        border-radius: 6px;
+        font-weight: 600;
+        font-size: 0.85rem;
+    }
+    .badge-success {
+        background-color: #dcfce7;
+        color: #166534;
+        padding: 4px 10px;
+        border-radius: 6px;
+        font-weight: 600;
+        font-size: 0.85rem;
+    }
+</style>
+</style>
+<style>
+
+    /* Professional EduTech UI Enhancements */
+    .stTabs [data-baseweb="tab-list"] {
+        gap: 8px;
+        background-color: #f1f5f9;
+        padding: 6px;
+        border-radius: 12px;
+    }
+    .stTabs [data-baseweb="tab"] {
+        height: 42px;
+        white-space: pre-wrap;
+        background-color: transparent;
+        border-radius: 8px;
+        color: #475569;
+        font-weight: 600;
+        font-size: 0.9rem;
+        padding: 0 16px;
+    }
+    .stTabs [aria-selected="true"] {
+        background-color: #2563eb !important;
+        color: white !important;
+        box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
+    }
+    
+    /* Sidebar styling */
+    [data-testid="stSidebar"] {
+        background-color: #0f172a;
+        color: #f8fafc;
+    }
+    [data-testid="stSidebar"] hr {
+        border-color: #334155;
+    }
+
+    /* Modern Card Container */
+    .edu-card {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 20px;
+        box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+        margin-bottom: 16px;
+    }
+
+""", unsafe_allow_html=True)
+
+
+
 DEV_MODE = os.environ.get("UNISYNC_DEV") == "1"
 AUTH_DB = os.environ.get("UNISYNC_AUTH_DB", os.path.join(DATA_DIR, "accounts.sqlite3"))
 try:

@@ -12,6 +12,16 @@ REQUIRED_KEYS = ("client_id", "client_secret", "server_metadata_url")
 
 
 def main():
+    if DESTINATION.is_file():
+        try:
+            with DESTINATION.open("rb") as destination_file:
+                dest_secrets = tomllib.load(destination_file)
+            dest_auth = dest_secrets.get("auth", {})
+            if all(dest_auth.get(k) for k in REQUIRED_KEYS):
+                return
+        except (OSError, tomllib.TOMLDecodeError):
+            pass
+
     if not SOURCE.is_file():
         raise SystemExit(
             "Missing .streamlit/secrets.toml. Configure Google OAuth credentials "

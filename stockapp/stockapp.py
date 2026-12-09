@@ -22,6 +22,90 @@ from ai_desk_ui import render_ai_trading_desk
 
 
 st.set_page_config(page_title="India Stock Dashboard", page_icon="📈", layout="wide")
+st.markdown("""
+<style>
+    /* Remove unnecessary top whitespace & padding */
+    .block-container {
+        padding-top: 1.5rem !important;
+        padding-bottom: 2rem !important;
+        max-width: 95% !important;
+    }
+    
+    /* Hide Deploy button & Streamlit header decorations */
+    .stDeployButton, [data-testid="stToolbarActions"], header[data-testid="stHeader"] {
+        display: none !important;
+    }
+    
+    /* Global Compact & Sleek Financial Dashboard Typography */
+    html, body, [class*="css"] {
+        font-size: 14px;
+    }
+    
+    /* Headers & Title sizing */
+    h1 {
+        font-size: 1.8rem !important;
+        font-weight: 700 !important;
+        margin-bottom: 0.2rem !important;
+    }
+    h2 {
+        font-size: 1.4rem !important;
+        font-weight: 600 !important;
+        margin-top: 0.5rem !important;
+    }
+    h3, .stSubheader {
+        font-size: 1.15rem !important;
+        font-weight: 600 !important;
+    }
+    h4 {
+        font-size: 1.0rem !important;
+        font-weight: 600 !important;
+    }
+    
+    /* Metrics display */
+    [data-testid="stMetricValue"] {
+        font-size: 1.25rem !important;
+        font-weight: 700 !important;
+    }
+    [data-testid="stMetricLabel"] {
+        font-size: 0.8rem !important;
+        color: #64748b !important;
+    }
+
+    /* Dataframe tables */
+    .stDataFrame {
+        font-size: 0.85rem !important;
+    }
+
+    /* Replace default swimming runner icon with modern spinner */
+    [data-testid="stStatusWidget"] {
+        background-color: transparent !important;
+    }
+    [data-testid="stStatusWidget"] svg {
+        display: none !important;
+    }
+    [data-testid="stStatusWidget"]::before {
+        content: "";
+        display: inline-block;
+        width: 20px;
+        height: 20px;
+        border: 2px solid #e2e8f0;
+        border-top-color: #2563eb;
+        border-radius: 50%;
+        animation: spin 0.8s linear infinite;
+        vertical-align: middle;
+        margin-right: 8px;
+    }
+    @keyframes spin {
+        to { transform: rotate(360deg); }
+    }
+    
+    /* Sidebar polish */
+    [data-testid="stSidebar"] {
+        padding-top: 1.5rem !important;
+    }
+</style>
+""", unsafe_allow_html=True)
+
 st.title("India Stock Market Dashboard")
 st.caption(
     "NSE/BSE watchlist, portfolio tracker, technical charts, company financials, "
@@ -74,11 +158,18 @@ def database_connection(path):
 
 @st.cache_data(ttl=60, show_spinner=False)
 def search_live(query):
-    if len(query) < 3:
+    query = query.strip()
+    if len(query) < 1:
         return []
+    
+    # If query is short, fetch a broad list of top Indian stocks or fetch directly
+    params = {"q": query, "quotesCount": 100, "newsCount": 0}
+    if len(query) < 3:
+        params["q"] = query + " "
+
     response = requests.get(
         "https://query2.finance.yahoo.com/v1/finance/search",
-        params={"q": query, "quotesCount": 100, "newsCount": 0},
+        params=params,
         headers={"User-Agent": "Mozilla/5.0"},
         timeout=10,
     )
@@ -109,11 +200,7 @@ def update_stock_search():
     st.session_state.stock_search_error = ""
     if "stock_search_result" in st.session_state:
         del st.session_state["stock_search_result"]
-    if len(query) < 3:
-        if query:
-            st.session_state.stock_search_error = (
-                "Type at least 3 characters to see matching NSE/BSE stocks."
-            )
+    if len(query) < 1:
         return
     try:
         st.session_state.stock_search_results = search_live(query)
@@ -1281,7 +1368,9 @@ if st.button("Refresh all market data", key="refresh_market_data"):
     get_upcoming_ipos.clear()
     st.rerun()
 
-tab_portfolio, tab_ai_desk, tab_watchlist, tab_market, tab_analysis, tab_outlook, tab_news = st.tabs(
+# Left Sidebar Navigation for Sections
+selected_section = st.sidebar.radio(
+    "📊 Dashboard Navigation",
     [
         "Portfolio",
         "AI Trading Desk",
@@ -1291,9 +1380,10 @@ tab_portfolio, tab_ai_desk, tab_watchlist, tab_market, tab_analysis, tab_outlook
         "Scenarios & IPOs",
         "News",
     ],
-    on_change="rerun",
-    key="stock_dashboard_tabs",
+    key="stock_dashboard_nav",
 )
+
+st.sidebar.markdown("---")
 
 
 @st.fragment(run_every="60s")
@@ -1332,27 +1422,25 @@ def render_portfolio():
             )
 
 
-with tab_portfolio:
+if selected_section == "Portfolio":
     st.subheader("Your portfolio")
     st.caption("Portfolio and trade history are held in this browser session; no orders are sent to a broker.")
-    if tab_portfolio.open:
-        render_portfolio()
+    render_portfolio()
 
-with tab_ai_desk:
-    if tab_ai_desk.open:
-        render_ai_trading_desk(
-            selected=selected,
-            get_stock_full_fn=get_stock_full,
-            apply_paper_trade_fn=apply_portfolio_trade,
-            persist_profile_fn=persist_stock_profile,
-        )
+elif selected_section == "AI Trading Desk":
+    render_ai_trading_desk(
+        selected=selected,
+        get_stock_full_fn=get_stock_full,
+        apply_paper_trade_fn=apply_portfolio_trade,
+        persist_profile_fn=persist_stock_profile,
+    )
 
-with tab_watchlist:
+elif selected_section == "My watchlist":
     st.subheader("My watchlist")
     st.caption("Save stocks to follow them. Watchlist and portfolio are kept for this browser session.")
-    if tab_watchlist.open and not st.session_state.personal_watchlist:
+    if not st.session_state.personal_watchlist:
         st.info("Find a stock above and add it to your watchlist to keep it handy.")
-    elif tab_watchlist.open:
+    else:
         watchlist_rows = []
         try:
             watchlist_quotes = get_live_quotes(tuple(
@@ -1411,13 +1499,12 @@ with tab_watchlist:
             else:
                 st.rerun()
 
-with tab_market:
+elif selected_section == "Market leaders":
     st.subheader("Market leaders")
     st.caption("Browse market-cap groups and open a stock to view its quote and record a portfolio transaction.")
-    if tab_market.open:
-        render_market_cap_watchlists()
+    render_market_cap_watchlists()
 
-with tab_analysis:
+elif selected_section == "Company analysis":
     st.subheader("Candlestick chart and company fundamentals")
     available_tickers = list(dict.fromkeys(
         [item["ticker"] for item in st.session_state.custom_holdings]
@@ -1427,13 +1514,10 @@ with tab_analysis:
         st.info("Search for an NSE/BSE stock above to inspect its chart and financials.")
     else:
         analysis_ticker = st.selectbox("Company", available_tickers, key="analysis_ticker")
-        if tab_analysis.open:
-            try:
-                analysis = get_stock_full(analysis_ticker)
-            except Exception as exc:
-                analysis = {"error": f"Data request failed ({type(exc).__name__})."}
-        else:
-            analysis = {"error": "Open this tab to load company analysis."}
+        try:
+            analysis = get_stock_full(analysis_ticker)
+        except Exception as exc:
+            analysis = {"error": f"Data request failed ({type(exc).__name__})."}
         if analysis.get("error"):
             st.error(analysis["error"])
         else:
@@ -1476,7 +1560,7 @@ with tab_analysis:
             st.markdown("#### Fundamentals and reported statements")
             show_statements(analysis)
 
-with tab_outlook:
+elif selected_section == "Scenarios & IPOs":
     st.subheader("Short-term historical-volatility scenarios")
     st.caption(
         "Illustrative range only: today's price plus/minus one standard deviation of recent "
@@ -1489,13 +1573,10 @@ with tab_outlook:
     ))
     if scenario_tickers:
         scenario_ticker = st.selectbox("Scenario ticker", scenario_tickers, key="scenario_ticker")
-        if tab_outlook.open:
-            try:
-                scenario = get_stock_full(scenario_ticker)
-            except Exception as exc:
-                scenario = {"error": f"Data request failed ({type(exc).__name__})."}
-        else:
-            scenario = {"error": "Open this tab to load market scenarios."}
+        try:
+            scenario = get_stock_full(scenario_ticker)
+        except Exception as exc:
+            scenario = {"error": f"Data request failed ({type(exc).__name__})."}
         if scenario.get("error"):
             st.error(scenario["error"])
         else:
@@ -1524,14 +1605,11 @@ with tab_outlook:
         "price bands and subscription details on NSE/BSE before acting."
     )
     today = date.today()
-    if tab_outlook.open:
-        try:
-            ipo_data = get_upcoming_ipos(today.isoformat(), (today + timedelta(days=90)).isoformat())
-        except Exception as exc:
-            ipo_data = None
-            st.warning(f"IPO calendar unavailable ({type(exc).__name__}); use the official exchange pages below.")
-    else:
+    try:
+        ipo_data = get_upcoming_ipos(today.isoformat(), (today + timedelta(days=90)).isoformat())
+    except Exception as exc:
         ipo_data = None
+        st.warning(f"IPO calendar unavailable ({type(exc).__name__}); use the official exchange pages below.")
     if ipo_data is not None and not ipo_data.empty:
         ipo_frame = ipo_data.reset_index()
         company_column = next((column for column in ("Company", "Company Name") if column in ipo_frame), None)
@@ -1555,7 +1633,7 @@ with tab_outlook:
         "- [SEBI public issues](https://www.sebi.gov.in/)"
     )
 
-with tab_news:
+elif selected_section == "News":
     st.subheader("Company news and explainable technical signals")
     news_tickers = list(dict.fromkeys(
         [item["ticker"] for item in st.session_state.custom_holdings]
@@ -1565,13 +1643,10 @@ with tab_news:
         st.info("Search for an NSE/BSE stock to view its news and technical summary.")
     else:
         news_ticker = st.selectbox("Company news", news_tickers, key="news_ticker")
-        if tab_news.open:
-            try:
-                news_data = get_stock_full(news_ticker)
-            except Exception as exc:
-                news_data = {"error": f"Data request failed ({type(exc).__name__})."}
-        else:
-            news_data = {"error": "Open this tab to load company news."}
+        try:
+            news_data = get_stock_full(news_ticker)
+        except Exception as exc:
+            news_data = {"error": f"Data request failed ({type(exc).__name__})."}
         if news_data.get("error"):
             st.error(news_data["error"])
         else:
