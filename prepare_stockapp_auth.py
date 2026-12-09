@@ -43,11 +43,22 @@ def main():
         "cookie_secret": cookie_secret,
         **{key: auth[key] for key in REQUIRED_KEYS},
     }
-    content = "[auth]\n" + "".join(
-        f"{key} = {json.dumps(value)}\n"
-        for key, value in stock_auth.items()
-    )
-    DESTINATION.write_text(content, encoding="utf-8")
+    lines = []
+    if source_secrets.get("GEMINI_API_KEY"):
+        lines.append(f"GEMINI_API_KEY = {json.dumps(source_secrets['GEMINI_API_KEY'])}\n\n")
+
+    lines.append("[auth]\n")
+    lines.extend(f"{key} = {json.dumps(value)}\n" for key, value in stock_auth.items())
+
+    for section_name in ("kite", "alerts"):
+        section = source_secrets.get(section_name)
+        if isinstance(section, dict) and section:
+            lines.append(f"\n[{section_name}]\n")
+            for key, value in section.items():
+                if value:
+                    lines.append(f"{key} = {json.dumps(value)}\n")
+
+    DESTINATION.write_text("".join(lines), encoding="utf-8")
     print(f"Prepared stockapp Google OAuth callback: {REDIRECT_URI}")
 
 

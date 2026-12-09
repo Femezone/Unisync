@@ -18,6 +18,8 @@ from yfinance import EquityQuery
 from streamlit.errors import StreamlitSecretNotFoundError
 from urllib.parse import urlsplit
 
+from ai_desk_ui import render_ai_trading_desk
+
 
 st.set_page_config(page_title="India Stock Dashboard", page_icon="📈", layout="wide")
 st.title("India Stock Market Dashboard")
@@ -38,6 +40,8 @@ if "realized_pnl" not in st.session_state:
     st.session_state.realized_pnl = 0.0
 if "trade_history" not in st.session_state:
     st.session_state.trade_history = []
+if "ai_execution_log" not in st.session_state:
+    st.session_state.ai_execution_log = []
 if "market_ticker_map" not in st.session_state:
     st.session_state.market_ticker_map = {}
 if "personal_watchlist" not in st.session_state:
@@ -255,6 +259,7 @@ def persist_stock_profile():
         "personal_watchlist": st.session_state.personal_watchlist,
         "realized_pnl": st.session_state.realized_pnl,
         "trade_history": st.session_state.trade_history,
+        "ai_execution_log": st.session_state.ai_execution_log,
     })
 
 
@@ -1060,6 +1065,7 @@ if st.session_state.stock_profile_loaded_for != st.session_state.stock_user_emai
         holdings = saved_profile.get("custom_holdings", [])
         watchlist = saved_profile.get("personal_watchlist", [])
         trade_history = saved_profile.get("trade_history", [])
+        ai_execution_log = saved_profile.get("ai_execution_log", [])
         realized_pnl = _number(saved_profile.get("realized_pnl", 0.0))
         if (
             not isinstance(holdings, list)
@@ -1068,6 +1074,8 @@ if st.session_state.stock_profile_loaded_for != st.session_state.stock_user_emai
             or not all(isinstance(item, dict) for item in watchlist)
             or not isinstance(trade_history, list)
             or not all(isinstance(item, dict) for item in trade_history)
+            or not isinstance(ai_execution_log, list)
+            or not all(isinstance(item, dict) for item in ai_execution_log)
             or realized_pnl is None
         ):
             raise ValueError("Saved stock profile has invalid fields.")
@@ -1079,6 +1087,7 @@ if st.session_state.stock_profile_loaded_for != st.session_state.stock_user_emai
     st.session_state.personal_watchlist = watchlist
     st.session_state.realized_pnl = realized_pnl
     st.session_state.trade_history = trade_history
+    st.session_state.ai_execution_log = ai_execution_log
     st.session_state.stock_profile_loaded_for = st.session_state.stock_user_email
 
 account_col, logout_col = st.columns([5, 1], vertical_alignment="center")
@@ -1091,6 +1100,7 @@ if logout_col.button("Log out", key="stock_logout"):
     st.session_state.personal_watchlist = []
     st.session_state.realized_pnl = 0.0
     st.session_state.trade_history = []
+    st.session_state.ai_execution_log = []
     if oidc_user is not None and getattr(oidc_user, "is_logged_in", False):
         st.logout()
     st.rerun()
@@ -1275,8 +1285,16 @@ if st.button("Refresh all market data", key="refresh_market_data"):
     get_upcoming_ipos.clear()
     st.rerun()
 
-tab_portfolio, tab_watchlist, tab_market, tab_analysis, tab_outlook, tab_news = st.tabs(
-    ["Portfolio", "My watchlist", "Market leaders", "Company analysis", "Scenarios & IPOs", "News"],
+tab_portfolio, tab_ai_desk, tab_watchlist, tab_market, tab_analysis, tab_outlook, tab_news = st.tabs(
+    [
+        "Portfolio",
+        "AI Trading Desk",
+        "My watchlist",
+        "Market leaders",
+        "Company analysis",
+        "Scenarios & IPOs",
+        "News",
+    ],
     on_change="rerun",
     key="stock_dashboard_tabs",
 )
@@ -1323,6 +1341,15 @@ with tab_portfolio:
     st.caption("Portfolio and trade history are held in this browser session; no orders are sent to a broker.")
     if tab_portfolio.open:
         render_portfolio()
+
+with tab_ai_desk:
+    if tab_ai_desk.open:
+        render_ai_trading_desk(
+            selected=selected,
+            get_stock_full_fn=get_stock_full,
+            apply_paper_trade_fn=apply_portfolio_trade,
+            persist_profile_fn=persist_stock_profile,
+        )
 
 with tab_watchlist:
     st.subheader("My watchlist")
@@ -1569,6 +1596,6 @@ with tab_news:
 
 st.caption(
     "Quotes, headlines, fundamentals and IPO dates are sourced from Yahoo Finance where "
-    "available. Verify against official exchange filings and your broker; this dashboard "
-    "does not place trades."
+    "available. Live broker orders in the AI Trading Desk are submitted to Zerodha Kite "
+    "only when you explicitly click the live order button."
 )
