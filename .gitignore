@@ -2,3 +2,9 @@ data/
 __pycache__/
 .streamlit/secrets.toml
 .streamlit/secrets.stockapp.toml
+# StockApp moved to its own repo: https://github.com/Femezone/Stockapp
+# Local copy kept only so the running app (port 8502) keeps working.
+stockapp/
+run_stockapp.ps1
+tests/test_trading_system.py
+.streamlit/secrets.stockapp.toml.example
