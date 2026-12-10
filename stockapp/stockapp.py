@@ -1,10 +1,14 @@
+import html as _html
+import io
 import math
 import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
+import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 
@@ -19,6 +23,13 @@ from streamlit.errors import StreamlitSecretNotFoundError
 from urllib.parse import urlsplit
 
 from ai_desk_ui import render_ai_trading_desk
+from trading_agents import (
+    DEFAULT_SCAN_UNIVERSE,
+    compute_technical_snapshot,
+    resolve_gemini_api_key,
+    run_news_sentiment_batch,
+    scan_momentum_and_volume,
+)
 
 
 st.set_page_config(page_title="India Stock Dashboard", page_icon="📈", layout="wide", initial_sidebar_state="expanded")
@@ -271,7 +282,9 @@ def render_market_snapshot_strip():
         ("SENSEX", "^BSESN"),
         ("NIFTY BANK", "^NSEBANK"),
     ]
-    with st.container(key="market_snapshot_strip", border=True):
+    # NOTE: key intentionally omitted — a keyed container inside a fragment
+    # collides with the full-app rerun (duplicate-key error in AppTest/live).
+    with st.container(border=True):
         cols = st.columns([1, 1, 1, 0.6])
         for column, (label, ticker) in zip(cols, indices):
             try:
@@ -289,7 +302,9 @@ def render_market_snapshot_strip():
             get_live_quotes.clear()
             get_intraday_history.clear()
             get_top_market_caps.clear()
-            get_upcoming_ipos.clear()
+            get_indian_ipos_with_gmp.clear()
+            get_company_news.clear()
+            fetch_google_news.clear()
             st.rerun(scope="app")
 
 
@@ -549,18 +564,124 @@ def _number(value):
 def _normalize_news(raw_news):
     normalized = []
     for article in raw_news or []:
-        content = article.get("content", article)
-        link = content.get("canonicalUrl") or content.get("clickThroughUrl") or {}
+        if not isinstance(article, dict):
+            continue
+        content = article.get("content") or {}
+        if not isinstance(content, dict):
+            content = {}
+        link = content.get("canonicalUrl") or content.get("clickThroughUrl") or article.get("link") or {}
         if isinstance(link, dict):
             link = link.get("url", "")
-        provider = content.get("provider") or {}
+        provider_obj = content.get("provider") or article.get("publisher") or {}
+        if isinstance(provider_obj, dict):
+            provider = (
+                provider_obj.get("displayName")
+                or provider_obj.get("name")
+                or provider_obj.get("publisher")
+                or ""
+            )
+        else:
+            provider = str(provider_obj)
+        published = (
+            content.get("pubDate")
+            or article.get("pubDate")
+            or article.get("providerPublishTime")
+        )
         normalized.append({
             "Title": content.get("title") or article.get("title") or "News article",
-            "Publisher": provider.get("displayName", "") if isinstance(provider, dict) else str(provider),
-            "Published": content.get("pubDate") or article.get("providerPublishTime"),
-            "Link": link or article.get("link", ""),
+            "Publisher": provider,
+            "Published": published,
+            "Link": link or "",
         })
     return normalized
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def fetch_google_news(query, limit=15):
+    """Fallback news source: Google News RSS (Yahoo news is down in yfinance 1.7)."""
+    if not query or not str(query).strip():
+        return []
+    try:
+        resp = requests.get(
+            "https://news.google.com/rss/search",
+            params={"q": str(query).strip(), "hl": "en-IN", "gl": "IN", "ceid": "IN:en"},
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"},
+            timeout=15,
+        )
+        resp.raise_for_status()
+        root = ET.fromstring(resp.content)
+    except Exception:
+        return []
+    articles = []
+    for item in root.findall(".//item")[:limit]:
+        title = (item.findtext("title") or "").strip()
+        pub_date = (item.findtext("pubDate") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        source_el = item.find("source")
+        publisher = (source_el.text or "").strip() if source_el is not None and source_el.text else ""
+        # Google appends " - Publisher" to titles; drop it (we show Publisher column)
+        if publisher and title.endswith(" - " + publisher):
+            title = title[: -(len(publisher) + 3)].strip()
+        articles.append({
+            "Title": title or "News article",
+            "Publisher": publisher,
+            "Published": pub_date,
+            "Link": link,
+        })
+    return articles
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def fetch_market_breaking_news(limit_per_query=8):
+    """Fetch market-moving headlines from Google News (multi-topic).
+
+    Returns deduped [{Title, Publisher, Published, Link, Topic, Sentiment,
+    Impact, Action}] sorted newest-first. Used by NewsNow monitor.
+    """
+    from alert_notifier import classify_market_news
+
+    queries = [
+        "Sensex Nifty market crash today",
+        "Federal Reserve rate hike cut Powell",
+        "crude oil prices surge fall Brent",
+        "India trade deal tariff postponed",
+        "RBI repo rate monetary policy",
+        "India government policy cabinet budget subsidy announcement",
+        "company wins big order deal crore contract stock India",
+        "SEBI probe fraud penalty ban company India shares",
+        "bulk deal block deal NSE BSE today",
+        "Japan Nikkei yen market selloff",
+        "war attack missile sanctions market",
+    ]
+    seen, out = set(), []
+    for q in queries:
+        for art in fetch_google_news(q, limit=limit_per_query):
+            title = art.get("Title", "")
+            key = re.sub(r"[^a-z0-9 ]", "", title.lower())[:80]
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            cls = classify_market_news(title)
+            if not cls:
+                continue
+            out.append({**art, **cls})
+    return out
+
+
+def get_company_news(ticker, company_name=""):
+    """Yahoo news first; Google News RSS fallback. Returns (articles, error_note)."""
+    query = (company_name or "").strip() or ticker.replace(".NS", "").replace(".BO", "")
+    try:
+        raw = yf.Ticker(ticker).news
+        articles = _normalize_news(raw)
+        if articles:
+            return articles, ""
+    except Exception:
+        pass
+    articles = fetch_google_news(query)
+    if articles:
+        return articles, "Live headlines via Google News (Yahoo news feed unavailable)."
+    return [], "No headlines returned by Yahoo or Google News for this stock."
 
 
 def _statement_value(statement, row_names):
@@ -699,8 +820,14 @@ def get_stock_full(ticker, include_details=True):
             info_error = f"Company profile unavailable ({type(exc).__name__})."
         try:
             news = _normalize_news(stock.news)
-        except Exception as exc:
-            news_error = f"News unavailable ({type(exc).__name__})."
+        except Exception:
+            news = []
+        if not news:
+            # Yahoo news is broken in yfinance 1.7 — fall back to Google News RSS
+            try:
+                news, news_error = get_company_news(ticker, info.get("longName") or info.get("shortName") or "")
+            except Exception as exc:
+                news, news_error = [], f"News unavailable ({type(exc).__name__})."
         for label, attribute in (
             ("Income statement", "financials"),
             ("Balance sheet", "balance_sheet"),
@@ -971,10 +1098,81 @@ def render_market_cap_watchlists():
                     st.rerun(scope="app")
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def get_upcoming_ipos(start_date, end_date):
-    calendar = yf.Calendars(start=start_date, end=end_date)
-    return calendar.get_ipo_info_calendar(start=start_date, end=end_date, limit=100)
+def _parse_inr_amount(text):
+    if text is None:
+        return np.nan
+    s = re.sub(r"[^0-9.\-]", "", str(text))
+    try:
+        return float(s) if s not in ("", "-", ".") else np.nan
+    except ValueError:
+        return np.nan
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def get_indian_ipos_with_gmp():
+    """Upcoming + open Indian IPOs with grey-market premium.
+
+    Source: InvestorGain live IPO GMP report (Yahoo's calendar only
+    returns US ETFs now, which is why this section was always empty).
+    Returns a tidy DataFrame; empty frame if the source is unreachable.
+    """
+    url = "https://www.investorgain.com/report/ipo-gmp-live/331/"
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"}
+    try:
+        resp = requests.get(url, headers=headers, timeout=30)
+        resp.raise_for_status()
+        tables = pd.read_html(io.StringIO(resp.text))
+    except Exception:
+        return pd.DataFrame()
+    if not tables:
+        return pd.DataFrame()
+    raw = tables[0]
+    if "Name" not in str(raw.columns[0]):
+        # find the table whose first column mentions Name
+        raw = next((t for t in tables if "Name" in str(t.columns[0])), raw)
+    df = raw.copy()
+    df.columns = [re.sub(r"[▲▼\s]+", " ", str(c)).strip() for c in df.columns]
+    for col in list(df.columns):
+        if col.startswith("Name"):
+            df = df.rename(columns={col: "Company"})
+        elif col.startswith("GMP"):
+            df = df.rename(columns={col: "GMP"})
+        elif col.startswith("Price"):
+            df = df.rename(columns={col: "Price"})
+        elif col.startswith("IPO Size"):
+            df = df.rename(columns={col: "IPO Size"})
+        elif col.startswith("BoA"):
+            df = df.rename(columns={col: "Allotment"})
+        elif col.startswith("Updated"):
+            df = df.rename(columns={col: "Updated"})
+        elif col.startswith("Anchor"):
+            df = df.rename(columns={col: "Anchor"})
+    if "Company" not in df.columns:
+        return pd.DataFrame()
+    df = df[df["Company"].notna() & (df["Company"].astype(str).str.strip() != "")]
+    df["Company"] = df["Company"].astype(str).str.replace(r"\s*(NSE SME|BSE SME|Mainboard)?\s*IPO\s*[OU]?\s*$", "", regex=True).str.strip()
+    df["Company"] = df["Company"].str.replace(r"\s*(NSE SME|BSE SME|Mainboard)\s*$", "", regex=True).str.strip()
+    df["Company"] = df["Company"].str.replace(r"\s+", " ", regex=True)
+
+    def _first_amount(s):
+        m = re.search(r"[₹]?\s*(-?[\d,]*\.?\d+)", str(s or ""))
+        return _parse_inr_amount(m.group(1)) if m else np.nan
+
+    if "GMP" in df.columns:
+        df["GMP (₹)"] = df["GMP"].map(_first_amount)
+    if "Price" in df.columns:
+        df["Issue Price (₹)"] = df["Price"].map(_parse_inr_amount)
+    if "GMP (₹)" in df.columns and "Issue Price (₹)" in df.columns:
+        df["Expected Listing (₹)"] = df["Issue Price (₹)"] + df["GMP (₹)"]
+        df["GMP %"] = np.where(
+            df["Issue Price (₹)"] > 0,
+            df["GMP (₹)"] / df["Issue Price (₹)"] * 100,
+            np.nan,
+        )
+    keep = [c for c in ["Company", "Open", "Close", "Listing", "Allotment", "Issue Price (₹)",
+                         "GMP (₹)", "Expected Listing (₹)", "GMP %", "IPO Size", "Lot", "Sub", "Updated"]
+            if c in df.columns]
+    return df[keep].reset_index(drop=True)
 
 
 POSITIVE_WORDS = {
@@ -1059,10 +1257,12 @@ def portfolio_df(holdings):
             quote_time = quote["timestamp"] if quote else data["quote_timestamp"]
             market_value = asset["shares"] * latest
             cost = asset["shares"] * asset["avg_cost"]
+            day_change_val = asset["shares"] * latest * (change_pct / 100.0) / (1.0 + change_pct / 100.0) if (1.0 + change_pct / 100.0) else 0.0
             rows.append({
                 "Company": asset["name"], "Ticker": asset["ticker"],
                 "Shares": asset["shares"], "Average cost": asset["avg_cost"],
                 "Latest price": latest, "Day change %": change_pct,
+                "Day P&L (₹)": day_change_val,
                 "Quote time": format_india_time(quote_time),
                 "Market value": market_value, "Unrealized P&L": market_value - cost,
                 "Return %": (market_value - cost) / cost * 100 if cost else 0,
@@ -1072,7 +1272,7 @@ def portfolio_df(holdings):
             rows.append({
                 "Company": asset["name"], "Ticker": asset["ticker"],
                 "Shares": asset["shares"], "Average cost": asset["avg_cost"],
-                "Latest price": np.nan, "Day change %": np.nan,
+                "Latest price": np.nan, "Day change %": np.nan, "Day P&L (₹)": np.nan,
                 "Quote time": "Unavailable",
                 "Market value": np.nan, "Unrealized P&L": np.nan,
                 "Return %": np.nan, "Technical view": data.get("error", "Price unavailable"),
@@ -1339,16 +1539,17 @@ if st.session_state.stock_profile_loaded_for != st.session_state.stock_user_emai
 # NOTE: this must run before the search/trade block below, because that
 # block is only rendered on the Portfolio page.
 SECTION_LABELS = {
-    "Portfolio": "💼 Portfolio",
-    "AI Trading Desk": "🤖 AI Trading Desk",
-    "My watchlist": "⭐ My watchlist",
-    "Market leaders": "🏆 Market leaders",
-    "Company analysis": "📈 Company analysis",
-    "Scenarios & IPOs": "🎲 Scenarios & IPOs",
-    "News": "📰 News",
+    "Portfolio": " Portfolio",
+    "AI Trading Desk": "AI Trading Desk",
+    "Opportunities": " Opportunities",
+    "My watchlist": " My watchlist",
+    "Market leaders": " Market leaders",
+    "Company analysis": "Company analysis",
+    "Scenarios & IPOs": " Scenarios & IPOs",
+    "News": " News",
 }
 selected_label = st.sidebar.radio(
-    "📊 Dashboard Navigation",
+    "📊 Dashboard",
     list(SECTION_LABELS.values()),
     key="stock_dashboard_nav",
 )
@@ -1524,6 +1725,260 @@ if selected and selected_section == "Portfolio":
             )
 
 
+def _entry_plan(price, atr, support, resistance, horizon):
+    """Rule-based entry/exit plan from ATR + support/resistance.
+
+    Entry zone near current price, stop beyond support (or 1.5x ATR),
+    targets at 2R and 3R. Returns dict with verdict-ready numbers.
+    """
+    price = float(price or 0)
+    atr = float(atr or 0) or price * 0.02
+    if horizon == "short":
+        risk = max(atr * 0.9, price * 0.008)
+        hold = "1–3 sessions"
+    else:
+        risk = max(atr * 1.5, price * 0.015)
+        hold = "2–8 weeks"
+    stop = round(max(0.05, price - risk), 2)
+    if support and support > 0:
+        # Use support only if it is within the ATR risk budget; otherwise
+        # keep the ATR stop (~1.5x ATR long / 0.9x short) so risk stays sane.
+        support_stop = float(support) * 0.995
+        if price - support_stop <= risk * 1.15:
+            stop = round(max(0.05, support_stop), 2)
+    risk_per = max(0.05, price - stop)
+    t1 = round(price + risk_per * 2.0, 2)
+    t2 = round(price + risk_per * 3.0, 2)
+    if resistance and resistance > 0:
+        # cap targets near known resistance so they stay realistic
+        t1 = round(min(t1, float(resistance)), 2) if float(resistance) > price else t1
+    return {
+        "entry": round(price, 2),
+        "stop": stop,
+        "target1": t1,
+        "target2": t2,
+        "risk_pct": round(risk_per / price * 100, 1) if price else 0.0,
+        "target1_pct": round((t1 - price) / price * 100, 1) if price else 0.0,
+        "target2_pct": round((t2 - price) / price * 100, 1) if price else 0.0,
+        "hold": hold,
+    }
+
+
+def _entry_verdict(score, qualifies, direction, rsi, news_score, horizon):
+    """Decide ENTRY NOW / WAIT / AVOID for a candidate. Returns (label, reason)."""
+    if direction == "SELL":
+        return "⛔ AVOID (downtrend)", "Setup bearish hai — short-term me entry avoid karo."
+    if horizon == "short":
+        if qualifies and score >= 55:
+            return "✅ ENTRY NOW", f"Volume-backed breakout (score {score}) — momentum saaf hai."
+        if qualifies:
+            return "👀 WAIT — pullback par", f"Setup sahi hai lekin score ({score}) kam hai; VWAP ke paas dip par lo."
+        return "⏳ WAIT", "Abhi threshold cross nahi hua — consolidation hai, trigger ka wait karo."
+    # long horizon
+    if score >= 62 and news_score >= -10 and not (rsi and rsi >= 78):
+        return "✅ ENTRY NOW", f"Trend + score ({score}) strong hai — position banao, stop-loss ke saath."
+    if score >= 52:
+        return "👀 WAIT — dip par", f"Trend theek hai (score {score}); RSI {rsi} par overextended hai to pullback ka wait karo." if rsi and rsi >= 70 else f"Score {score} borderline hai — 50-day average ke paas entry better rahegi."
+    return "⏳ WAIT", "Abhi long-term setup confirm nahi — Mixed zone hai."
+
+
+def _exit_verdict(holding, snap, news_score):
+    """Sell / Trim / Hold check for an EXISTING holding. Returns (label, reason)."""
+    live = float(snap.get("live") or 0)
+    cost = float(holding.get("avg_cost") or 0)
+    if live <= 0 or cost <= 0:
+        return "⏳ HOLD / CHECK", "Live price available nahi — data refresh karke dekho."
+    pnl_pct = (live - cost) / cost * 100
+    support = float(snap.get("support_20d") or 0)
+    signal = str(snap.get("rule_signal", ""))
+    rsi = float(snap.get("rsi") or 50)
+    if support and live < support * 0.995:
+        return "🔴 EXIT / SELL", f"Price 20D support ₹{support:,.2f} ke neeche break ho gaya (P&L {pnl_pct:+.1f}%) — trend toot raha hai, exit socho."
+    if "Bearish" in signal and news_score <= -15:
+        return "🔴 EXIT / SELL", f"Bearish technicals + negative news ({news_score:+d}) — dono weak, exit consider karo (P&L {pnl_pct:+.1f}%)."
+    if rsi >= 78 and pnl_pct >= 25:
+        return "🟡 TRIM / BOOK PROFIT", f"RSI {rsi:.0f} overbought aur profit {pnl_pct:+.1f}% hai — partial profit book karke position halki karo."
+    if "Bearish" in signal:
+        return "🟡 CAUTION / HOLD", f"Technicals bearish hain lekin news stable hai — hold karo, stop-loss (support) ke neeche niklo (P&L {pnl_pct:+.1f}%)."
+    if pnl_pct <= -18:
+        return "🟡 REVIEW", f"P&L {pnl_pct:+.1f}% deep loss me hai — fundamentals/news zaroor recheck karo, averaging tabhi jab trend wapas upar ho."
+    return "🟢 HOLD", f"Trend/news stable hain (P&L {pnl_pct:+.1f}%) — hold rakho, stop-loss trail karo."
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _opportunity_universe(holdings_tickers, watchlist_tickers):
+    """Wide scan universe: top market caps + scan defaults + user lists."""
+    names = {}
+    try:
+        groups = get_top_market_caps()
+        for rows in groups.values():
+            for row in rows:
+                names[row["Ticker"]] = row["Company"]
+    except Exception:
+        pass
+    tickers = list(names)
+    for t in list(DEFAULT_SCAN_UNIVERSE) + list(holdings_tickers) + list(watchlist_tickers):
+        if t and t not in tickers:
+            tickers.append(t)
+    return tuple(tickers[:150]), names
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def scan_opportunities(tickers, names_json):
+    """Score a wide universe for breakouts, news catalysts and records.
+
+    Short score = intraday momentum/volume (existing scanner).
+    Long score = trend (SMA50/200, MACD, RSI) + news sentiment + 52w position.
+    Returns (short_df, long_df) as lists of dicts (cache-friendly).
+    """
+    names = json.loads(names_json or "{}")
+    ticker_list = list(tickers)
+
+    # --- Short-term: intraday momentum/volume scanner (existing engine) ---
+    try:
+        mom_rows, _note = scan_momentum_and_volume(
+            ticker_list, interval="5m", min_vol_ratio=1.2, min_move_pct=0.4,
+        )
+    except Exception:
+        mom_rows = []
+    mom_by_ticker = {r["Ticker"]: r for r in mom_rows}
+
+    # --- Long-term + news + records: full detail per ticker ---
+    long_rows = []
+    for ticker in ticker_list:
+        try:
+            data = get_stock_full(ticker)
+        except Exception:
+            continue
+        if data.get("error"):
+            continue
+        try:
+            snap = compute_technical_snapshot(data)
+        except Exception:
+            snap = {}
+        hist = data.get("history")
+        ret_1m = ret_3m = dist_52w = np.nan
+        try:
+            closes = hist["Close"].dropna() if hist is not None and "Close" in hist else pd.Series(dtype=float)
+            if len(closes) >= 22:
+                ret_1m = float((closes.iloc[-1] / closes.iloc[-22] - 1) * 100)
+            if len(closes) >= 64:
+                ret_3m = float((closes.iloc[-1] / closes.iloc[-64] - 1) * 100)
+            if len(closes) >= 250:
+                hi52, lo52 = float(closes.tail(252).max()), float(closes.tail(252).min())
+                dist_52w = float((closes.iloc[-1] - lo52) / (hi52 - lo52) * 100) if hi52 > lo52 else np.nan
+        except Exception:
+            pass
+        # News sentiment from already-fetched headlines (rule-based, no AI cost)
+        try:
+            from trading_agents import _rule_based_news_sentiment
+            news_rep = _rule_based_news_sentiment(data.get("news") or [], data.get("name") or ticker)
+            news_score = int(news_rep.get("sentiment_score", 0))
+            catalyst = (news_rep.get("key_catalysts") or [""])[0]
+        except Exception:
+            news_score, catalyst = 0, ""
+        trend_score = int(snap.get("setup_score", 50))
+        long_score = int(round(
+            trend_score * 0.55
+            + max(-25, min(25, news_score)) * 0.8
+            + (12 if pd.notna(ret_1m) and ret_1m > 5 else 0)
+            + (10 if pd.notna(dist_52w) and dist_52w > 85 else 0)
+        ))
+        long_score = max(0, min(100, long_score))
+        triggers = []
+        if data.get("positives"):
+            triggers.append(f"Trend: {data['positives'][0]}")
+        if pd.notna(ret_1m) and ret_1m >= 5:
+            triggers.append(f"1M +{ret_1m:.1f}%")
+        if pd.notna(dist_52w) and dist_52w >= 85:
+            triggers.append(f"Near 52w high ({dist_52w:.0f}%)")
+        if news_score >= 20:
+            triggers.append(f"News {news_score:+d}: {str(catalyst)[:70]}")
+        plan = _entry_plan(
+            float(data.get("live") or 0), snap.get("atr"),
+            snap.get("support_20d"), snap.get("resistance_20d"), "long",
+        )
+        verdict, verdict_reason = _entry_verdict(
+            long_score, False, "BUY", float(data.get("rsi") or 0), news_score, "long",
+        )
+        long_rows.append({
+            "Company": names.get(ticker) or data.get("name") or ticker,
+            "Ticker": ticker,
+            "Price (₹)": round(float(data.get("live") or 0), 2),
+            "Day %": round(float(data.get("pct") or 0), 2),
+            "Signal": data.get("signal", ""),
+            "RSI": round(float(data.get("rsi") or 0), 1) if data.get("rsi") else np.nan,
+            "1M %": round(ret_1m, 1) if pd.notna(ret_1m) else np.nan,
+            "3M %": round(ret_3m, 1) if pd.notna(ret_3m) else np.nan,
+            "52w Pos %": round(dist_52w, 0) if pd.notna(dist_52w) else np.nan,
+            "Trend Score": trend_score,
+            "News Score": news_score,
+            "Long Score": long_score,
+            "Verdict": verdict,
+            "Entry ₹": plan["entry"],
+            "Stop ₹": plan["stop"],
+            "Target1 ₹": plan["target1"],
+            "Target1 %": plan["target1_pct"],
+            "Target2 ₹": plan["target2"],
+            "Target2 %": plan["target2_pct"],
+            "Risk %": plan["risk_pct"],
+            "Hold": plan["hold"],
+            "Why": " · ".join(triggers) or "No strong trigger yet",
+            "Verdict Reason": verdict_reason,
+        })
+    long_rows.sort(key=lambda r: r["Long Score"], reverse=True)
+
+    short_rows = []
+    for r in mom_rows:
+        price = float(r["Price"] or 0)
+        vwap = float(r["VWAP"] or price)
+        plan = _entry_plan(price, price * 0.01, vwap, None, "short")
+        verdict, verdict_reason = _entry_verdict(
+            int(r["Momentum Score"]), bool(r["Qualifies"]), r["Direction"],
+            float(r["RSI (14)"] or 50), 0, "short",
+        )
+        short_rows.append({
+            "Company": names.get(r["Ticker"]) or r["Ticker"],
+            "Ticker": r["Ticker"],
+            "Price (₹)": r["Price"],
+            "Day %": r["Day %"],
+            "VWAP": r["VWAP"],
+            "Above VWAP": "Yes" if r["Above VWAP"] else "No",
+            "Vol x": r["Vol Ratio"],
+            "RSI": r["RSI (14)"],
+            "Setup": r["Breakout"],
+            "Direction": r["Direction"],
+            "Score": r["Momentum Score"],
+            "Qualifies": "✅" if r["Qualifies"] else "—",
+            "Verdict": verdict,
+            "Entry ₹": plan["entry"],
+            "Stop ₹": plan["stop"],
+            "Target1 ₹": plan["target1"],
+            "Target1 %": plan["target1_pct"],
+            "Target2 ₹": plan["target2"],
+            "Target2 %": plan["target2_pct"],
+            "Risk %": plan["risk_pct"],
+            "Hold": plan["hold"],
+            "Verdict Reason": verdict_reason,
+        })
+    return short_rows, long_rows[:40]
+
+
+def _recompute_portfolio_from_history():
+    """Rebuild holdings + realized P&L from trade_history (chronological)."""
+    holdings, realized_total = [], 0.0
+    for entry in reversed(st.session_state.trade_history):
+        updated, realized, error = apply_portfolio_trade(
+            holdings, entry["Ticker"], entry.get("Company", entry["Ticker"]),
+            int(entry["Quantity"]), float(entry["Price"]), entry["Side"],
+        )
+        if error:
+            return None, None, f"Cannot rebuild portfolio: {error}"
+        holdings, realized_total = updated, realized_total + realized
+        entry["Realized P&L"] = realized
+    return holdings, realized_total, ""
+
+
 @st.fragment(run_every="60s")
 def render_portfolio():
     holdings_df = portfolio_df(st.session_state.custom_holdings)
@@ -1537,19 +1992,50 @@ def render_portfolio():
         priced = holdings_df.dropna(subset=["Market value"])
         total_value = priced["Market value"].sum()
         unrealized = priced["Unrealized P&L"].sum()
-        col1, col2, col3, col4 = st.columns(4)
+        day_pnl = priced["Day P&L (₹)"].sum() if "Day P&L (₹)" in priced.columns else 0.0
+        day_pnl_pct = (day_pnl / (total_value - day_pnl) * 100) if (total_value - day_pnl) else 0.0
+        col1, col2, col3, col4, col5 = st.columns(5)
         col1.metric("Market value", f"₹{total_value:,.2f}")
         col2.metric("Unrealized P&L", f"₹{unrealized:,.2f}")
-        col3.metric("Realized P&L", f"₹{st.session_state.realized_pnl:,.2f}")
-        col4.metric("Positions", str(len(holdings_df)))
+        col3.metric(
+            "Today's P&L (Day)",
+            f"{'▲' if day_pnl >= 0 else '▼'} ₹{day_pnl:+,.2f}",
+            f"{day_pnl_pct:+.2f}% today",
+            delta_color="normal" if day_pnl >= 0 else "inverse",
+        )
+        col4.metric("Realized P&L", f"₹{st.session_state.realized_pnl:,.2f}")
+        col5.metric("Positions", str(len(holdings_df)))
+
+        def _pos_green(v):
+            try:
+                num = float(v)
+            except (TypeError, ValueError):
+                return ""
+            if pd.isna(num):
+                return ""
+            color = "#15803d" if num >= 0 else "#b91c1c"
+            return f"color: {color}; font-weight: 600"
+
+        def _styled_highlight(s):
+            # Styler.map may call this per-element (float) or per-Series
+            if isinstance(s, (pd.Series, pd.Index)):
+                return [_pos_green(v) for v in s]
+            return _pos_green(s)
+
+        styled = holdings_df.style.format({
+            "Average cost": "₹{:,.2f}", "Latest price": "₹{:,.2f}",
+            "Day change %": "{:+.2f}%", "Day P&L (₹)": "{:+,.2f}",
+            "Market value": "₹{:,.2f}",
+            "Unrealized P&L": "{:+,.2f}", "Return %": "{:+.2f}%",
+        }, na_rep="N/A")
+        for _col in ("Day change %", "Day P&L (₹)", "Unrealized P&L", "Return %"):
+            if _col in holdings_df.columns:
+                styled = styled.map(_styled_highlight, subset=[_col])
         st.dataframe(
-            holdings_df.style.format({
-                "Average cost": "₹{:,.2f}", "Latest price": "₹{:,.2f}",
-                "Day change %": "{:+.2f}%", "Market value": "₹{:,.2f}",
-                "Unrealized P&L": "₹{:,.2f}", "Return %": "{:+.2f}%",
-            }, na_rep="N/A"),
+            styled,
             width="stretch", hide_index=True, alt="Portfolio positions with latest prices and returns",
         )
+        st.caption("🟢 Green = profit/up-move · 🔴 Red = loss/down-move — Day P&L = aaj ka total profit/loss (sab holdings mila kar).")
     if st.session_state.trade_history:
         with st.expander("Recent portfolio entries"):
             st.dataframe(
@@ -1558,11 +2044,86 @@ def render_portfolio():
                 hide_index=True,
                 alt="Recent manually recorded portfolio transactions",
             )
+        st.markdown("#### ✏️ Modify Stock")
+        st.caption(
+            "edit/delete "
+        )
+        history = st.session_state.trade_history
+        entry_labels = {
+            f"#{i + 1} · {e.get('Time', '')} · {e['Side']} {e['Quantity']} × {e['Ticker']} @ ₹{float(e['Price']):,.2f}"
+            + (f" · {e['Company']}" if e.get("Company") else ""): i
+            for i, e in enumerate(history)
+        }
+        chosen = st.selectbox(
+            "Entry choose karo", list(entry_labels), key="portfolio_edit_entry_select",
+        )
+        idx = entry_labels[chosen]
+        entry = history[idx]
+        edit_col, del_col = st.columns([3, 1], vertical_alignment="bottom")
+        with edit_col:
+            with st.form(f"portfolio_edit_form_{idx}"):
+                ec1, ec2, ec3 = st.columns(3)
+                new_side = ec1.selectbox(
+                    "Action", ["Buy", "Sell"],
+                    index=0 if entry["Side"] == "Buy" else 1, key=f"pe_side_{idx}",
+                )
+                new_qty = ec2.number_input(
+                    "Shares", min_value=1, max_value=100000,
+                    value=int(entry["Quantity"]), key=f"pe_qty_{idx}",
+                )
+                new_price = ec3.number_input(
+                    "Price per share (₹)", min_value=0.01, step=0.05,
+                    value=float(entry["Price"]), key=f"pe_price_{idx}",
+                )
+                new_company = st.text_input(
+                    "Company name (optional)", value=str(entry.get("Company", "")),
+                    key=f"pe_company_{idx}",
+                )
+                save_clicked = st.form_submit_button("💾 Save changes", type="primary")
+        with del_col:
+            if st.button("🗑 Delete entry", key=f"portfolio_delete_entry_{idx}", width="stretch"):
+                del st.session_state.trade_history[idx]
+                holdings, realized, error = _recompute_portfolio_from_history()
+                if error:
+                    st.error(error)
+                else:
+                    st.session_state.custom_holdings = holdings
+                    st.session_state.realized_pnl = realized
+                    try:
+                        persist_stock_profile()
+                    except (sqlite3.Error, OSError) as exc:
+                        print(f"Stock profile save error: {type(exc).__name__}")
+                        st.error("Deleted in this session, but could not be saved. Please retry.")
+                    else:
+                        st.success("Entry deleted. Portfolio recalculated and saved.")
+                        st.rerun(scope="app")
+        if save_clicked:
+            history[idx] = {
+                **entry,
+                "Side": new_side,
+                "Quantity": int(new_qty),
+                "Price": float(new_price),
+                "Company": new_company.strip(),
+            }
+            holdings, realized, error = _recompute_portfolio_from_history()
+            if error:
+                st.error(error)
+            else:
+                st.session_state.custom_holdings = holdings
+                st.session_state.realized_pnl = realized
+                try:
+                    persist_stock_profile()
+                except (sqlite3.Error, OSError) as exc:
+                    print(f"Stock profile save error: {type(exc).__name__}")
+                    st.error("Updated in this session, but could not be saved. Please retry.")
+                else:
+                    st.success("Entry updated. Portfolio recalculated and saved.")
+                    st.rerun(scope="app")
 
 
 if selected_section == "Portfolio":
     st.subheader("Your portfolio")
-    st.caption("Portfolio and trade history are held in this browser session; no orders are sent to a broker.")
+    st.caption("Portfolio and trade history are saved to your account and restored on every login; no orders are sent to a broker.")
     render_portfolio()
 
 elif selected_section == "AI Trading Desk":
@@ -1573,9 +2134,152 @@ elif selected_section == "AI Trading Desk":
         persist_profile_fn=persist_stock_profile,
     )
 
+elif selected_section == "Opportunities":
+    st.subheader("Opportunities — stocks that can move next")
+    st.caption(
+        "AI scanner har stock ko khud analyse karke strong setup wale stocks dikhata hai: "
+        "breakout + volume spike (short-term), trend + news catalyst + 52-week high "
+        "(long-term). Entry lene se pehle Company Analysis page par chart/news zaroor "
+        "check karna — ye research aid hai, buy/sell advice nahi."
+    )
+    holdings_tickers = tuple(item["ticker"] for item in st.session_state.custom_holdings)
+    watchlist_tickers = tuple(s.get("symbol", "") for s in st.session_state.personal_watchlist if s.get("symbol"))
+    universe, opp_names = _opportunity_universe(holdings_tickers, watchlist_tickers)
+    st.caption(f"Scan universe: {len(universe)} stocks (top market caps + aapki holdings/watchlist). Pehla scan thoda time lega, phir 10 minute cache rahega.")
+    if st.button("🔄 Rescan now", key="opportunities_refresh"):
+        _opportunity_universe.clear()
+        scan_opportunities.clear()
+        get_stock_full.clear()
+        st.rerun()
+    with st.spinner("Scanning market for breakouts, news catalysts and records…"):
+        short_rows, long_rows = scan_opportunities(universe, json.dumps(opp_names))
+
+    st.markdown("#### ⚡ Short-term — aaj ke breakout / volume setups")
+    if short_rows:
+        short_df = pd.DataFrame(short_rows)
+        qualified = short_df[short_df["Qualifies"] == "✅"] if "Qualifies" in short_df else short_df
+        shown_short = qualified if not qualified.empty else short_df
+        st.dataframe(
+            shown_short.style.format({
+                "Price (₹)": "₹{:,.2f}", "Day %": "{:+.2f}%", "VWAP": "₹{:,.2f}",
+                "Vol x": "{:.2f}x", "RSI": "{:.1f}",
+                "Entry ₹": "₹{:,.2f}", "Stop ₹": "₹{:,.2f}",
+                "Target1 ₹": "₹{:,.2f}", "Target1 %": "{:+.1f}%",
+                "Target2 ₹": "₹{:,.2f}", "Target2 %": "{:+.1f}%",
+                "Risk %": "{:.1f}%",
+            }, na_rep="—"),
+            width="stretch", hide_index=True,
+            alt="Short-term momentum and volume breakout opportunities with entry plan",
+        )
+        st.caption(
+            "✅ ENTRY NOW = volume-backed breakout, abhi entry banti hai · 👀 WAIT = dip/pullback par lo · "
+            "⏳ WAIT = trigger ka wait · ⛔ AVOID = downtrend. "
+            "Target1/2 = risk ke 2x/3x levels (stop-loss distance se). Hold: short = 1–3 sessions."
+        )
+    else:
+        st.info("Abhi koi short-term setup nahi mila (market band hai ya volume spike nahi). Market hours me dobara try karo.")
+
+    st.divider()
+    st.markdown("#### 🎯 Long-term — trend + news + 52-week high wale stocks")
+    if long_rows:
+        long_df = pd.DataFrame(long_rows)
+        strong = long_df[long_df["Long Score"] >= 55]
+        st.dataframe(
+            (strong if not strong.empty else long_df).style.format({
+                "Price (₹)": "₹{:,.2f}", "Day %": "{:+.2f}%", "RSI": "{:.1f}",
+                "1M %": "{:+.1f}%", "3M %": "{:+.1f}%", "52w Pos %": "{:.0f}%",
+                "News Score": "{:+d}",
+                "Entry ₹": "₹{:,.2f}", "Stop ₹": "₹{:,.2f}",
+                "Target1 ₹": "₹{:,.2f}", "Target1 %": "{:+.1f}%",
+                "Target2 ₹": "₹{:,.2f}", "Target2 %": "{:+.1f}%",
+                "Risk %": "{:.1f}%",
+            }, na_rep="—"),
+            width="stretch", hide_index=True,
+            alt="Long-term trend, news and 52-week high opportunities with entry plan",
+        )
+        st.caption(
+            "Long Score = trend indicators (55%) + news momentum + 1M run + 52w-high proximity. "
+            "52w Pos 100% = stock apne yearly high par hai. ✅ ENTRY NOW wale picks me abhi position "
+            "banana banta hai (stop-loss ke saath); 👀 WAIT wale dip par better rahenge. "
+            "Hold: long = 2–8 weeks, Target1 par aadha profit book karna smart rehta hai."
+        )
+        # Open a pick directly in Company analysis
+        pick_labels = {f"{r['Company']} ({r['Ticker']})": r["Ticker"] for r in long_rows}
+        picked = st.selectbox("Ek stock open karo analysis ke liye", list(pick_labels), key="opp_pick")
+        if st.button("Open in Company analysis", key="opp_open"):
+            ticker_pick = pick_labels[picked]
+            name_pick = next((r["Company"] for r in long_rows if r["Ticker"] == ticker_pick), ticker_pick)
+            st.session_state.selected_stock = {"symbol": ticker_pick, "name": name_pick, "exch": "NSE" if ticker_pick.endswith(".NS") else "BSE"}
+            st.session_state.stock_dashboard_nav = SECTION_LABELS["Company analysis"]
+            st.rerun(scope="app")
+    else:
+        st.info("Long-term scan me koi data nahi mila. Thodi der baad Rescan karo.")
+
+    st.divider()
+    st.markdown("#### 💼 Mere Holdings — Sell / Hold / Trim check")
+    st.caption(
+        "Aapke existing stocks ka exit check: support break, bearish trend + negative news = "
+        "EXIT socho; overbought + bada profit = TRIM (partial profit book); baaki HOLD."
+    )
+    if st.session_state.custom_holdings:
+        exit_rows = []
+        long_by_ticker = {r["Ticker"]: r for r in long_rows}
+        for holding in st.session_state.custom_holdings:
+            ticker_h = holding["ticker"]
+            match = long_by_ticker.get(ticker_h)
+            if match:
+                news_s = int(match.get("News Score") or 0)
+                fake_snap = {
+                    "live": float(match.get("Price (₹)") or 0),
+                    "support_20d": 0.0,
+                    "rule_signal": str(match.get("Signal", "")),
+                    "rsi": float(match.get("RSI") or 50) if pd.notna(match.get("RSI")) else 50.0,
+                }
+                # support not in long row: approximate with entry stop
+                fake_snap["support_20d"] = float(match.get("Stop ₹") or 0)
+            else:
+                news_s = 0
+                fake_snap = {"live": 0.0, "support_20d": 0.0, "rule_signal": "", "rsi": 50.0}
+                try:
+                    d = get_stock_full(ticker_h, include_details=False)
+                    if not d.get("error"):
+                        s = compute_technical_snapshot(d)
+                        fake_snap = {
+                            "live": float(d.get("live") or 0),
+                            "support_20d": float(s.get("support_20d") or 0),
+                            "rule_signal": str(d.get("signal", "")),
+                            "rsi": float(d.get("rsi") or 50),
+                        }
+                except Exception:
+                    pass
+            verdict_h, reason_h = _exit_verdict(holding, fake_snap, news_s)
+            live_h = fake_snap["live"]
+            cost_h = float(holding.get("avg_cost") or 0)
+            pnl_h = (live_h - cost_h) / cost_h * 100 if cost_h and live_h else np.nan
+            exit_rows.append({
+                "Company": holding.get("name") or ticker_h,
+                "Ticker": ticker_h,
+                "Shares": holding.get("shares", ""),
+                "Avg Cost (₹)": round(cost_h, 2) if cost_h else np.nan,
+                "Live (₹)": round(live_h, 2) if live_h else np.nan,
+                "P&L %": round(pnl_h, 1) if pd.notna(pnl_h) else np.nan,
+                "Decision": verdict_h,
+                "Reason": reason_h,
+            })
+        exit_df = pd.DataFrame(exit_rows)
+        st.dataframe(
+            exit_df.style.format({
+                "Avg Cost (₹)": "₹{:,.2f}", "Live (₹)": "₹{:,.2f}", "P&L %": "{:+.1f}%",
+            }, na_rep="—"),
+            width="stretch", hide_index=True,
+            alt="Sell, trim or hold decision for each existing holding",
+        )
+    else:
+        st.info("Abhi portfolio me koi holding nahi hai. Upar wali ENTRY NOW picks dekh lo — wahi tumhare pehle candidates hain.")
+
 elif selected_section == "My watchlist":
     st.subheader("My watchlist")
-    st.caption("Save stocks to follow them. Watchlist and portfolio are kept for this browser session.")
+    st.caption("Save stocks to follow them. Watchlist and portfolio are saved to your account.")
     if not st.session_state.personal_watchlist:
         st.info("Add stocks from the Portfolio page to keep them handy here.")
     else:
@@ -1737,71 +2441,104 @@ elif selected_section == "Scenarios & IPOs":
         st.info("Pick a stock on the Portfolio page to view a historical-volatility scenario.")
 
     st.divider()
-    st.subheader("Upcoming IPO calendar")
+    st.subheader("Upcoming & Open IPOs — with GMP")
     st.caption(
-        "Calendar coverage depends on Yahoo Finance and may omit Indian issues. Verify dates, "
+        "Live IPO table with grey-market premium (GMP) and expected listing price. "
+        "GMP is an unofficial grey-market quote and changes frequently — verify dates, "
         "price bands and subscription details on NSE/BSE before acting."
     )
-    today = date.today()
     try:
-        ipo_data = get_upcoming_ipos(today.isoformat(), (today + timedelta(days=90)).isoformat())
+        ipo_frame = get_indian_ipos_with_gmp()
     except Exception as exc:
-        ipo_data = None
-        st.warning(f"IPO calendar unavailable ({type(exc).__name__}); use the official exchange pages below.")
-    if ipo_data is not None and not ipo_data.empty:
-        ipo_frame = ipo_data.reset_index()
-        company_column = next((column for column in ("Company", "Company Name") if column in ipo_frame), None)
-        exchange_column = next((column for column in ("Exchange", "Exchange Short Name") if column in ipo_frame), None)
-        symbol_column = next((column for column in ("Symbol", "Ticker") if column in ipo_frame), None)
-        india_rows = pd.Series(False, index=ipo_frame.index)
-        if exchange_column:
-            india_rows |= ipo_frame[exchange_column].astype(str).str.contains(r"NSE|BSE|India", case=False, na=False)
-        if symbol_column:
-            india_rows |= ipo_frame[symbol_column].astype(str).str.endswith((".NS", ".BO"))
-        india_ipos = ipo_frame[india_rows]
-        if not india_ipos.empty:
-            st.dataframe(india_ipos, width="stretch", hide_index=True)
-        else:
-            st.info("No NSE/BSE IPO listings were identified in Yahoo's 90-day calendar.")
+        ipo_frame = pd.DataFrame()
+        st.warning(f"IPO data unavailable ({type(exc).__name__}); use the official exchange pages below.")
+    if ipo_frame is not None and not ipo_frame.empty:
+        today = date.today()
+
+        def _ipo_status(row):
+            close_raw = str(row.get("Close", "") or "")
+            # Open column cells like "10-Dec GMP: 74" mean the IPO is OPEN now
+            if "O" in str(row.get("Open", "")) and "GMP:" in str(row.get("Open", "")):
+                return "🟢 Open"
+            m = re.search(r"(\d{1,2})-([A-Za-z]{3})", close_raw)
+            if m:
+                try:
+                    close_d = datetime.strptime(m.group(0), "%d-%b").replace(year=today.year).date()
+                    if close_d < today:
+                        return "⚪ Closed"
+                except ValueError:
+                    pass
+            return "🔵 Upcoming"
+
+        ipo_frame = ipo_frame.assign(Status=ipo_frame.apply(_ipo_status, axis=1))
+        status_filter = st.selectbox(
+            "Show IPOs", ["All", "🟢 Open", "🔵 Upcoming", "⚪ Closed"], key="ipo_status_filter",
+        )
+        shown = ipo_frame if status_filter == "All" else ipo_frame[ipo_frame["Status"] == status_filter]
+        fmt = {}
+        for col in ("Issue Price (₹)", "GMP (₹)", "Expected Listing (₹)"):
+            if col in shown.columns:
+                fmt[col] = "₹{:,.2f}"
+        if "GMP %" in shown.columns:
+            fmt["GMP %"] = "{:+.1f}%"
+        st.dataframe(
+            shown.style.format(fmt, na_rep="—"),
+            width="stretch", hide_index=True,
+            alt="Upcoming and open Indian IPOs with grey market premium and expected listing price",
+        )
+        st.caption(
+            "Expected Listing = Issue Price + GMP (unofficial grey-market estimate, "
+            "not a guaranteed listing price). Source: InvestorGain live GMP report."
+        )
     else:
-        st.info("No upcoming IPO entries were returned by the public calendar.")
+        st.info("No IPO data returned right now. Try the Refresh button at the top, or check the official pages below.")
     st.markdown(
         "- [NSE issue information](https://www.nseindia.com/market-data/issue-information)\n"
         "- [BSE IPO notices](https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=ipo)\n"
-        "- [SEBI public issues](https://www.sebi.gov.in/)"
+        "- [SEBI public issues](https://www.sebi.gov.in/)\n"
+        "- [InvestorGain IPO GMP (source)](https://www.investorgain.com/report/ipo-gmp-live/331/)"
     )
 
 elif selected_section == "News":
     st.subheader("Company news and explainable technical signals")
-    news_tickers = list(dict.fromkeys(
-        [item["ticker"] for item in st.session_state.custom_holdings]
-        + ([selected["symbol"]] if selected else [])
-    ))
-    if not news_tickers:
-        st.info("Pick a stock on the Portfolio page to view its news and technical summary.")
+    news_options = {}
+    for item in st.session_state.custom_holdings:
+        news_options[item["ticker"]] = item.get("name") or item["ticker"]
+    if selected and selected.get("symbol"):
+        news_options[selected["symbol"]] = selected.get("name") or selected["symbol"]
+    for item in st.session_state.personal_watchlist:
+        if item.get("symbol"):
+            news_options.setdefault(item["symbol"], item.get("name") or item["symbol"])
+    if not news_options:
+        news_options = {"RELIANCE.NS": "Reliance Industries"}
+        st.caption("No holdings yet — showing a default example. Add a stock on the Portfolio page to see its news.")
+    news_ticker = st.selectbox("Company news", list(news_options), key="news_ticker")
+    company_name = news_options.get(news_ticker, "")
+    try:
+        news_articles, news_note = get_company_news(news_ticker, company_name)
+    except Exception as exc:
+        news_articles, news_note = [], f"News unavailable ({type(exc).__name__})."
+    try:
+        news_data = get_stock_full(news_ticker, include_details=False)
+    except Exception as exc:
+        news_data = {"error": f"Data request failed ({type(exc).__name__})."}
+    if not news_data.get("error"):
+        st.metric("Technical summary", news_data["signal"])
+    st.caption(
+        "Headline labels are simple keyword matches, not a language model or "
+        "verified assessment of whether a story is good or bad."
+    )
+    if news_note:
+        st.caption(news_note)
+    if news_articles:
+        news_frame = pd.DataFrame(news_articles)
+        news_frame["Headline context"] = news_frame["Title"].map(classify_headline)
+        st.dataframe(
+            news_frame, width="stretch", hide_index=True,
+            column_config={"Link": st.column_config.LinkColumn("Article", display_text="Open")},
+        )
     else:
-        news_ticker = st.selectbox("Company news", news_tickers, key="news_ticker")
-        try:
-            news_data = get_stock_full(news_ticker)
-        except Exception as exc:
-            news_data = {"error": f"Data request failed ({type(exc).__name__})."}
-        if news_data.get("error"):
-            st.error(news_data["error"])
-        else:
-            st.metric("Technical summary", news_data["signal"])
-            st.caption(
-                "Headline labels below are simple keyword matches, not a language model or "
-                "verified assessment of whether a story is good or bad."
-            )
-            if news_data["news"]:
-                news_frame = pd.DataFrame(news_data["news"])
-                news_frame["Headline context"] = news_frame["Title"].map(classify_headline)
-                st.dataframe(
-                    news_frame, width="stretch", hide_index=True,
-                    column_config={"Link": st.column_config.LinkColumn("Article", display_text="Open")},
-                )
-            else:
-                st.info(news_data["news_error"] or "No company headlines were returned.")
+        st.info(news_note or "No company headlines were returned.")
 
 st.caption(
     "Quotes, headlines, fundamentals and IPO dates are sourced from Yahoo Finance where "

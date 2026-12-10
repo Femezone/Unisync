@@ -295,6 +295,264 @@ def should_send_alert(
     return True
 
 
+def check_market_shock(
+    snapshots: dict[str, dict[str, Any]],
+    *,
+    crash_pct: float = -1.2,
+    spike_pct: float = 1.2,
+) -> dict[str, Any] | None:
+    """Detect a market-wide shock from index snapshots.
+
+    snapshots: {"NIFTY 50": {"price": ..., "change_pct": ...}, ...}
+    Returns the worst move if it crosses crash/spike thresholds, else None.
+    """
+    worst_label, worst_pct, worst_price = None, 0.0, 0.0
+    for label, snap in (snapshots or {}).items():
+        if not snap:
+            continue
+        pct = snap.get("change_pct")
+        if pct is None:
+            continue
+        try:
+            pct_f = float(pct)
+        except (TypeError, ValueError):
+            continue
+        if abs(pct_f) > abs(worst_pct):
+            worst_label, worst_pct, worst_price = label, pct_f, float(snap.get("price") or 0)
+    if worst_label is None:
+        return None
+    if worst_pct <= crash_pct:
+        kind = "CRASH"
+    elif worst_pct >= spike_pct:
+        kind = "SURGE"
+    else:
+        return None
+    return {
+        "kind": kind,
+        "index": worst_label,
+        "change_pct": round(worst_pct, 2),
+        "price": round(worst_price, 2),
+        "all": {
+            label: (
+                round(float(s.get("price") or 0), 2),
+                round(float(s.get("change_pct") or 0), 2),
+            )
+            for label, s in (snapshots or {}).items() if s
+        },
+    }
+
+
+# ---------- NewsNow: breaking-news impact + action classifier ----------
+NEWS_TOPICS: dict[str, dict[str, Any]] = {
+    "Fed / US Rates": {
+        "keywords": ["fed", "federal reserve", "powell", "rate hike", "rate cut", "rates held", "us inflation", "cpi"],
+        "impact_pos": "US rates soft: global risk-on, FII inflows, rupee & IT ko support",
+        "impact_neg": "Fed hawkish/rate-hike: dollar strong, FII outflow risk, IT/banking pressure",
+        "action": "Naya buy roko/support check karo; IT stocks me jyada dhyan do. Rate-cut news aaye to dip-buy socho.",
+    },
+    "Crude Oil": {
+        "keywords": ["crude", "oil prices", "brent", "wti", "opec", "petrol", "diesel"],
+        "impact_pos": "Crude upar: OMCs (BPCL/HPCL/IOC), paints, tyre, aviation par pressure; energy cos ko fayda",
+        "impact_neg": "Crude neeche: OMCs/paints/tyre ko fayda, current account improve",
+        "action": "Crude spike par OMC/paint/tyre avoid; crude girne par inme dip-buy socho.",
+    },
+    "Trade Deal / Tariff": {
+        "keywords": ["trade deal", "trade war", "tariff", "export ban", "import duty", "fta", "deal signed", "deal postponed"],
+        "impact_pos": "Deal sign/relief: exporters (IT, pharma, textiles) ko fayda, market up",
+        "impact_neg": "Deal delay/tariff badhe: exporter stocks pressure, rupee weak, market down",
+        "action": "Exporter-heavy portfolio hai to support check karo; deal-delay par fresh buy 1-2 din talo.",
+    },
+    "War / Geopolitics": {
+        "keywords": ["war", "attack", "missile", "invasion", "ceasefire", "sanctions", "red sea", "defence deal"],
+        "impact_pos": "Tension kam/ceasefire: risk-on rally, defence stocks thande, market up",
+        "impact_neg": "War/tension badhe: crash risk, crude spike, defence stocks up",
+        "action": "War headline par panic sell mat karo — pehle index/support check karo.",
+    },
+    "RBI / India Policy": {
+        "keywords": ["rbi", "repo rate", "monetary policy", "budget"],
+        "impact_pos": "Dovish RBI/budget relief: banking/NBFC up, market rally",
+        "impact_neg": "Hawkish RBI/tightening: banking/NBFC pressure, rate-sensitive stocks down",
+        "action": "RBI day par banking stocks me stop-loss tight rakho; policy ke baad hi naya buy socho.",
+    },
+    "Japan / Global": {
+        "keywords": ["japan", "bank of japan", "yen", "nikkei", "china", "ecb"],
+        "impact_pos": "Global cues positive: FII risk-on, broad rally mumkin",
+        "impact_neg": "Global selloff (Japan/China/EU): FII outflow risk, Indian opening weak",
+        "action": "Global selloff subah dikhe to opening me panic mat karo — pehle 30 min ka trend dekho.",
+    },
+    "Govt Policy": {
+        "keywords": ["cabinet approves", "government policy", "new policy", "budget", "finance ministry", "subsidy", "pli scheme", "export policy", "import policy", "sebi circular", "sebi new rule", "gst change", "tax change"],
+        "impact_pos": "Policy support/relief: fayda uthane wale sectors (infra, defence, EV, exports) me rally",
+        "impact_neg": "Policy tightening/tax badhe: affected sectors par pressure, broad market weak ho sakta hai",
+        "action": "Policy jis sector ko fayda/nuksan deta hai, usi sector ke stocks pehle check karo. Khabar ke baad sector chart dekho, phir entry/exit.",
+    },
+    "Company Orders & Deals": {
+        "keywords": ["wins order", "won order", "order worth", "bagged order", "contract worth", "crore deal", "acquisition", "merger", "stake sale", "bulk deal", "block deal"],
+        "impact_pos": "Bada order/deal: usi stock me gap-up/rally, sector peers me bhi interest",
+        "impact_neg": "Deal cancel/failed acquisition: stock me sharp fall possible",
+        "action": "Order news par stock gap-up khule to chase mat karo — VWAP/support par dip-buy socho. Tumhari holding hai to puraani entry par profit-lock socho.",
+    },
+    "Threats & Probes": {
+        "keywords": ["sebi probe", "sebi bans", "fraud", "scam", "raid", "investigation", "penalty", "fine imposed", "default", "insolvency", "bankruptcy", "downgrade"],
+        "impact_pos": "Threat clear/question cleared: stock me relief rally possible",
+        "impact_neg": "Probe/fraud/penalty: stock me sharp fall, sector contagion, FII/DII exit risk",
+        "action": "Agar tumhari holding hai to support check karo aur exit socho; naya buy bilkul talo jab tak clear na ho.",
+    },
+    "Results / Earnings": {
+        "keywords": ["results", "earnings", "q2 profit", "beat estimates", "miss estimates", "revenue growth", "dividend"],
+        "impact_pos": "Strong results: stock-specific rally, sector up",
+        "impact_neg": "Weak results: stock-specific fall, sector contagion possible",
+        "action": "Result ke baad gap-up chase mat karo; gap-down par support check karke hi averaging socho.",
+    },
+}
+_STRONG_NEG = {"crash", "plunge", "fall", "falls", "drop", "drops", "slump", "panic", "selloff", "tumble", "decline", "postponed", "delayed", "cancelled", "ban", "sanction", "war", "attack", "missile", "hike", "surge in yields"}
+_STRONG_POS = {"surge", "rally", "rallies", "gain", "gains", "jump", "jumps", "record", "beat", "beats", "growth", "win", "wins", "signed", "deal", "approval", "cut", "eases", "ceasefire"}
+
+
+def classify_market_news(title: str) -> dict[str, Any] | None:
+    """Classify a headline into topic + sentiment + impact + action (None = noise)."""
+    text = (title or "").lower()
+    if not text:
+        return None
+    matched_topic, matched_kw = None, ""
+    for topic, rule in NEWS_TOPICS.items():
+        for kw in rule["keywords"]:
+            if kw in text:
+                matched_topic, matched_kw = topic, kw
+                break
+        if matched_topic:
+            break
+    if not matched_topic:
+        return None
+    rule = NEWS_TOPICS[matched_topic]
+    neg_hits = sum(1 for w in _STRONG_NEG if w in text)
+    pos_hits = sum(1 for w in _STRONG_POS if w in text)
+    if matched_topic == "Fed / US Rates" and ("hike" in text or "increase" in text):
+        pos_hits, neg_hits = neg_hits, pos_hits + 1
+    if matched_topic == "Crude Oil":
+        # crude up = negative for India importers; crude down = positive
+        up_words = ("surge", "jump", "rally", "rise", "rises", "jumped", "spike", "above")
+        down_words = ("fall", "falls", "drop", "drops", "decline", "crash", "eases")
+        if any(w in text for w in up_words):
+            neg_hits += 1
+        elif any(w in text for w in down_words):
+            pos_hits += 1
+    elif matched_topic == "Threats & Probes":
+        # probe/fraud/penalty headlines are inherently negative unless cleared
+        if not any(w in text for w in ("cleared", "relief", "no fraud", "clean chit")):
+            neg_hits += 1
+    elif matched_topic == "Govt Policy":
+        if any(w in text for w in ("approves", "approved", "subsidy", "relief", "boost", "cut")):
+            pos_hits += 1
+        elif any(w in text for w in ("ban", "tighten", "hike", "increase", "curb")):
+            neg_hits += 1
+    if neg_hits > pos_hits:
+        sentiment, impact = "Negative", rule["impact_neg"]
+    elif pos_hits > neg_hits:
+        sentiment, impact = "Positive", rule["impact_pos"]
+    else:
+        sentiment, impact = "Neutral", "Impact clear nahi — headline verify karke chart dekho."
+    return {
+        "topic": matched_topic, "keyword": matched_kw, "sentiment": sentiment,
+        "impact": impact, "action": rule["action"], "strength": abs(pos_hits - neg_hits),
+    }
+
+
+def format_market_shock_alert(shock: dict[str, Any], headlines: list[str] | None = None) -> str:
+    """Format a market crash/surge alert for Telegram and WhatsApp."""
+    kind = shock.get("kind", "MOVE")
+    emoji = "🔴" if kind == "CRASH" else "🟢"
+    title = "MARKET CRASH ALERT" if kind == "CRASH" else "MARKET SURGE ALERT"
+    lines = [
+        f"{emoji} {title} | {shock.get('index', '')} {shock.get('change_pct', 0):+.2f}%",
+        f"Time: {now_ist().strftime('%d %b %Y, %H:%M IST')}",
+        "",
+        "Indices now:",
+    ]
+    for label, (price, pct) in (shock.get("all") or {}).items():
+        lines.append(f"- {label}: {price:,.2f} ({pct:+.2f}%)")
+    if headlines:
+        lines.append("")
+        lines.append("Top headlines:")
+        for h in headlines[:3]:
+            lines.append(f"- {h}")
+    lines.append("")
+    if kind == "CRASH":
+        lines.append("Decision hint: naya buy roko, existing holdings ke support/stop-loss check karo. Panic me sell bhi mat karo — pehle support aur news verify karo.")
+    else:
+        lines.append("Decision hint: momentum strong hai — sirf confirmed breakouts me hi entry socho, overextended stocks chase mat karo.")
+    return "\n".join(lines)
+
+
+def format_news_alert(classified: dict[str, Any], title: str, publisher: str = "") -> str:
+    """Format a breaking-news alert with impact + suggested action."""
+    sentiment = classified.get("sentiment", "Neutral")
+    emoji = {"Negative": "🔴", "Positive": "🟢"}.get(sentiment, "🟡")
+    lines = [
+        f"{emoji} BREAKING ({sentiment.upper()}) | {classified.get('topic', 'Market News')}",
+        f"Time: {now_ist().strftime('%d %b %Y, %H:%M IST')}",
+        "",
+        f"Khabar: {title}",
+    ]
+    if publisher:
+        lines.append(f"Source: {publisher}")
+    lines += [
+        "",
+        f"Asar (Impact): {classified.get('impact', '')}",
+        f"Action hint: {classified.get('action', '')}",
+        "",
+        "Note: ye rule-based early flag hai — khabar verify karke, chart/support dekh ke hi decision lo.",
+    ]
+    return "\n".join(lines)
+
+
+def format_premarket_briefing(
+    indices: dict[str, dict[str, Any]],
+    breaking: list[dict[str, Any]],
+    *,
+    top_movers: list[dict[str, Any]] | None = None,
+) -> str:
+    """Format the pre-market (08:30-09:15 IST) briefing for WhatsApp/Telegram."""
+    lines = [
+        "🌅 PRE-MARKET BRIEFING — aaj market khulne se pehle",
+        f"Time: {now_ist().strftime('%d %b %Y, %H:%M IST')}",
+        "",
+        "Indices (kal ke close / aaj ke cues):",
+    ]
+    for label, snap in (indices or {}).items():
+        if snap:
+            chg = snap.get("change_pct")
+            lines.append(
+                f"- {label}: {float(snap.get('price') or 0):,.2f} "
+                f"({('+%.2f%%' % chg) if chg is not None else '—'})"
+            )
+        else:
+            lines.append(f"- {label}: data unavailable")
+    lines.append("")
+    lines.append("Badi khabrein (raat bhar ki):")
+    shown = 0
+    for item in (breaking or [])[:6]:
+        sent = item.get("sentiment", "")
+        emoji = {"Negative": "🔴", "Positive": "🟢"}.get(sent, "🟡")
+        lines.append(
+            f"{emoji} [{item.get('topic', 'News')}/{sent}] {item.get('Title', '')} — {item.get('Publisher', '')}"
+        )
+        shown += 1
+    if not shown:
+        lines.append("- Koi badi market-moving khabar nahi mili.")
+    if top_movers:
+        lines.append("")
+        lines.append("Kal ke top movers (watchlist):")
+        for row in top_movers[:5]:
+            lines.append(
+                f"- {row.get('Ticker', '')}: {float(row.get('Price', 0) or 0):,.2f} "
+                f"({float(row.get('Day %', 0) or 0):+.2f}%) — {row.get('Setup', '')}"
+            )
+    lines.append("")
+    lines.append("Plan: khabar wale sectors pehle check karo → support/VWAP dekho → tabhi entry/exit. Panic decision mat lo.")
+    return "\n".join(lines)
+
+
 def format_trade_alert(bundle: dict[str, Any], execution_status: str = "Signal Alert Only") -> str:
     """Format a concise multi-agent trade alert for Telegram and WhatsApp."""
     plan = bundle.get("strategist") or {}

@@ -15,7 +15,11 @@ import streamlit as st
 
 from alert_notifier import (
     IST,
+    check_market_shock,
     dispatch_alerts,
+    format_market_shock_alert,
+    format_news_alert,
+    format_premarket_briefing,
     format_session_summary,
     format_trade_alert,
     load_alert_config_defaults,
@@ -96,6 +100,17 @@ def _ensure_desk_state() -> None:
     st.session_state.setdefault("alert_auto_dispatch", False)
     st.session_state.setdefault("alert_cooldown_mins", 30)
     st.session_state.setdefault("alert_dispatch_log", [])
+    st.session_state.setdefault("shock_monitor_enabled", True)
+    st.session_state.setdefault("shock_crash_pct", -1.2)
+    st.session_state.setdefault("shock_spike_pct", 1.2)
+    st.session_state.setdefault("shock_cooldown_mins", int(st.session_state.get("alert_cooldown_mins", 30)))
+    st.session_state.setdefault("shock_last_alert_at", "")
+    st.session_state.setdefault("shock_last_state", {})
+    st.session_state.setdefault("premarket_briefing_enabled", True)
+    st.session_state.setdefault("premarket_last_sent_date", "")
+    st.session_state.setdefault("newsnow_enabled", True)
+    st.session_state.setdefault("newsnow_seen_titles", [])
+    st.session_state.setdefault("newsnow_latest", [])
 
     st.session_state.setdefault("ai_desk_gemini_key", "")
     st.session_state.setdefault(
@@ -473,6 +488,44 @@ def _render_alerts_panel() -> None:
                     else:
                         st.error(res.get("error", "Delivery failed."))
 
+            st.markdown("#### 🚨 Market Shock Monitor (crash / surge alerts)")
+            st.session_state.shock_monitor_enabled = st.toggle(
+                "Enable market shock alerts (NIFTY / SENSEX / BANK)",
+                value=bool(st.session_state.shock_monitor_enabled),
+                key="shock_monitor_toggle",
+                help="Jab koi index din me crash/spike threshold cross karega, turant Telegram/WhatsApp par alert jayega (cooldown ke saath).",
+            )
+            sh1, sh2 = st.columns(2)
+            st.session_state.shock_crash_pct = float(sh1.number_input(
+                "Crash alert at (Day % ≤)", min_value=-5.0, max_value=-0.3,
+                value=float(st.session_state.shock_crash_pct), step=0.1,
+                key="shock_crash_pct_in",
+                help="Jaise -1.2 matlab index din me -1.2% ya usse zyada gire to CRASH alert.",
+            ))
+            st.session_state.shock_spike_pct = float(sh2.number_input(
+                "Surge alert at (Day % ≥)", min_value=0.3, max_value=5.0,
+                value=float(st.session_state.shock_spike_pct), step=0.1,
+                key="shock_spike_pct_in",
+                help="Jaise +1.2 matlab index din me +1.2% ya usse zyada badhe to SURGE alert.",
+            ))
+            st.session_state.shock_cooldown_mins = int(st.number_input(
+                "Shock alert cooldown (min)", min_value=5, max_value=240,
+                value=int(st.session_state.get("shock_cooldown_mins", st.session_state.alert_cooldown_mins)),
+                step=5, key="shock_cooldown_in",
+            ))
+            st.caption(
+                "Note: ye monitor tabhi kaam karega jab ye page khula rahega (background me nahi chal sakta). "
+                "Alert ke liye upar Telegram/WhatsApp enable + credentials zaroori hain."
+            )
+
+            st.markdown("#### 🌅 Pre-Market Briefing (market khulne se pehle)")
+            st.session_state.premarket_briefing_enabled = st.toggle(
+                "Send pre-market briefing at 08:30 IST (once/day)",
+                value=bool(st.session_state.get("premarket_briefing_enabled", True)),
+                key="premarket_toggle",
+                help="08:30-09:15 window me raat bhar ki badi khabrein + indices + top movers ek saath WhatsApp/Telegram par jayengi.",
+            )
+
 
 def _execute_three_agent_cycle(
     *,
@@ -748,6 +801,263 @@ def render_ai_trading_desk(
 
     kite_client = _render_kite_panel()
     _render_alerts_panel()
+
+    # ---------- Market Shock Monitor (live crash/surge banner + alerts) ----------
+    @st.fragment(run_every="60s")
+    def _shock_monitor_fragment() -> None:
+        import yfinance as yf  # local import: fragment runs independently
+
+        indices = {"NIFTY 50": "^NSEI", "SENSEX": "^BSESN", "NIFTY BANK": "^NSEBANK"}
+        snaps: dict[str, dict[str, Any]] = {}
+        for label, ticker in indices.items():
+            try:
+                hist = yf.Ticker(ticker).history(period="5d", interval="5m", auto_adjust=False)
+                if hist.empty or "Close" not in hist:
+                    continue
+                close = hist["Close"].dropna()
+                if close.empty:
+                    continue
+                latest = float(close.iloc[-1])
+                prev = float(close.iloc[-2]) if len(close) > 1 else latest
+                chg = (latest - prev) / prev * 100 if prev else 0.0
+                snaps[label] = {"price": latest, "change_pct": chg}
+            except Exception:
+                continue
+        if not snaps:
+            return
+        shock = check_market_shock(
+            snaps,
+            crash_pct=float(st.session_state.get("shock_crash_pct", -1.2)),
+            spike_pct=float(st.session_state.get("shock_spike_pct", 1.2)),
+        )
+        st.session_state.shock_last_state = shock or {}
+        if shock:
+            kind = shock["kind"]
+            if kind == "CRASH":
+                st.error(
+                    f"🔴 MARKET CRASH: {shock['index']} {shock['change_pct']:+.2f}% aaj — "
+                    "naya buy roko, holdings ke support/stop-loss check karo. Detail neeche alerts log me hai.",
+                    icon=":material/warning:",
+                )
+            else:
+                st.success(
+                    f"🟢 MARKET SURGE: {shock['index']} {shock['change_pct']:+.2f}% aaj — "
+                    "momentum strong hai, sirf confirmed breakouts me entry socho.",
+                    icon=":material/trending_up:",
+                )
+            # --- instant WhatsApp/Telegram alert (cooldown-guarded) ---
+            if st.session_state.get("shock_monitor_enabled") and (
+                st.session_state.get("alert_enable_telegram") or st.session_state.get("alert_enable_whatsapp")
+            ):
+                cooldown = int(st.session_state.get("shock_cooldown_mins", 30))
+                action_key = f"SHOCK_{kind}"
+                if should_send_alert(
+                    st.session_state.alert_dispatch_log, "MARKET", action_key, cooldown,
+                ):
+                    headlines = []
+                    try:
+                        rows = st.session_state.get("ai_news_batch_rows") or []
+                        headlines = [str(r.get("Top Catalyst", ""))[:120] for r in rows[:3] if r.get("Top Catalyst")]
+                    except Exception:
+                        headlines = []
+                    alert_text = format_market_shock_alert(shock, headlines)
+                    res_list = dispatch_alerts(
+                        alert_text,
+                        _current_alert_config(),
+                        send_telegram=bool(st.session_state.get("alert_enable_telegram")),
+                        send_whatsapp=bool(st.session_state.get("alert_enable_whatsapp")),
+                    )
+                    _record_alert_dispatch(
+                        ticker="MARKET", action=action_key, kind=f"Market {kind}", results=res_list,
+                    )
+                    st.session_state.shock_last_alert_at = now_ist().isoformat()
+                    sent = [r for r in res_list if r.get("ok")]
+                    if sent:
+                        st.toast(f"{kind} alert sent on {', '.join(r['channel'] for r in sent)}", icon=":material/notifications_active:")
+        else:
+            worst = min(snaps.items(), key=lambda kv: kv[1]["change_pct"]) if snaps else None
+            if worst and worst[1]["change_pct"] <= -0.8:
+                st.warning(
+                    f"🟠 Market weak: {worst[0]} {worst[1]['change_pct']:+.2f}% aaj — crash threshold "
+                    f"({float(st.session_state.get('shock_crash_pct', -1.2)):+.1f}%) ke paas hai, savdhaan raho.",
+                    icon=":material/warning:",
+                )
+
+        # --- NewsNow auto-alert: nayi badi khabar aate hi WhatsApp/Telegram ---
+        if st.session_state.get("newsnow_enabled", True) and (
+            st.session_state.get("alert_enable_telegram") or st.session_state.get("alert_enable_whatsapp")
+        ):
+            try:
+                from stockapp import fetch_market_breaking_news
+
+                latest_news = fetch_market_breaking_news()
+            except Exception:
+                latest_news = []
+            if latest_news:
+                seen_titles = st.session_state.get("newsnow_seen_titles") or []
+                new_items = [
+                    it for it in latest_news
+                    if (it.get("Title") or "") not in seen_titles
+                ]
+                top_new = new_items[:2]
+                for _item in top_new:
+                    _sent = _item.get("sentiment", "Neutral")
+                    if _sent == "Neutral":
+                        continue
+                    _cooldown = int(st.session_state.get("shock_cooldown_mins", 30))
+                    _action_key = f"NEWS_{_item.get('topic', 'MARKET')}_{_sent.upper()}"
+                    if not should_send_alert(
+                        st.session_state.alert_dispatch_log, "MARKET", _action_key, _cooldown,
+                    ):
+                        continue
+                    _classified = {
+                        "topic": _item.get("topic", "Market News"),
+                        "sentiment": _sent,
+                        "impact": _item.get("impact", ""),
+                        "action": _item.get("action", ""),
+                    }
+                    _text = format_news_alert(
+                        _classified, _item.get("Title", ""), _item.get("Publisher", ""),
+                    )
+                    _res = dispatch_alerts(
+                        _text,
+                        _current_alert_config(),
+                        send_telegram=bool(st.session_state.get("alert_enable_telegram")),
+                        send_whatsapp=bool(st.session_state.get("alert_enable_whatsapp")),
+                    )
+                    _record_alert_dispatch(
+                        ticker="MARKET", action=_action_key,
+                        kind=f"NewsNow {_item.get('topic', '')}", results=_res,
+                    )
+                    _sent_ok = [r for r in _res if r.get("ok")]
+                    if _sent_ok:
+                        st.toast(
+                            f"📰 NewsNow alert sent ({_item.get('topic', '')})",
+                            icon=":material/notifications_active:",
+                        )
+                # remember titles so the same headline never re-alerts
+                st.session_state.newsnow_seen_titles = list(
+                    dict.fromkeys(
+                        [it.get("Title", "") for it in latest_news] + list(seen_titles)
+                    )
+                )[:200]
+
+    _shock_monitor_fragment()
+
+    # ---------- Pre-market briefing (08:30-09:15 IST, once/day) ----------
+    @st.fragment(run_every="60s")
+    def _premarket_briefing_fragment() -> None:
+        import yfinance as yf  # local import: fragment runs independently
+
+        now = now_ist()
+        today_key = now.strftime("%Y-%m-%d")
+        in_premarket = (
+            now.weekday() < 5
+            and (now.hour, now.minute) >= (8, 30)
+            and (now.hour, now.minute) < (9, 15)
+        )
+        # Show an info line outside the window so students know it exists
+        if not in_premarket:
+            if st.session_state.get("premarket_briefing_enabled"):
+                st.caption("🌅 Pre-market briefing: market khulne se pehle (08:30–09:15 IST) WhatsApp/Telegram par bhejega — page khula rakho.")
+            return
+        if st.session_state.get("premarket_last_sent_date") == today_key:
+            return  # already sent today
+        # Indices snapshot for the briefing header
+        snaps_pm: dict[str, dict[str, Any]] = {}
+        for label, ticker in {"NIFTY 50": "^NSEI", "SENSEX": "^BSESN", "NIFTY BANK": "^NSEBANK"}.items():
+            try:
+                hist = yf.Ticker(ticker).history(period="5d", interval="5m", auto_adjust=False)
+                if hist.empty or "Close" not in hist:
+                    continue
+                close = hist["Close"].dropna()
+                if close.empty:
+                    continue
+                latest = float(close.iloc[-1])
+                prev = float(close.iloc[-2]) if len(close) > 1 else latest
+                chg = (latest - prev) / prev * 100 if prev else 0.0
+                snaps_pm[label] = {"price": latest, "change_pct": chg}
+            except Exception:
+                continue
+        try:
+            from stockapp import fetch_market_breaking_news
+
+            breaking_pm = fetch_market_breaking_news()
+        except Exception:
+            breaking_pm = []
+        movers_pm = (
+            st.session_state.get("ai_momentum_rows", [])[:5]
+            if isinstance(st.session_state.get("ai_momentum_rows"), list)
+            else []
+        )
+        brief_text = format_premarket_briefing(snaps_pm, breaking_pm, top_movers=movers_pm)
+        st.info(
+            "🌅 **Pre-market briefing ready hai** — khabar wale sectors pehle check karo, phir chart/support. "
+            "WhatsApp/Telegram alerts ON hain to ye briefing wahan bhi jaayegi. Neeche NewsNow me live khabrein hain.",
+            icon=":material/wb_sunny:",
+        )
+        if st.session_state.get("premarket_briefing_enabled") and (
+            st.session_state.get("alert_enable_telegram") or st.session_state.get("alert_enable_whatsapp")
+        ):
+            res_list = dispatch_alerts(
+                brief_text,
+                _current_alert_config(),
+                send_telegram=bool(st.session_state.get("alert_enable_telegram")),
+                send_whatsapp=bool(st.session_state.get("alert_enable_whatsapp")),
+            )
+            _record_alert_dispatch(
+                ticker="MARKET", action="PREMARKET_BRIEFING", kind="Pre-Market Briefing", results=res_list,
+            )
+            st.session_state.premarket_last_sent_date = today_key
+            sent = [r for r in res_list if r.get("ok")]
+            if sent:
+                st.toast(
+                    f"🌅 Pre-market briefing sent on {', '.join(r['channel'] for r in sent)}",
+                    icon=":material/notifications_active:",
+                )
+
+    _premarket_briefing_fragment()
+
+    # ---------- NewsNow: breaking-news monitor (Fed/crude/war/trade...) ----------
+    with st.expander("📰 NewsNow — market-moving khabrein (live)", expanded=False):
+        st.caption(
+            "Fed, crude, war, trade deal, RBI, Japan/global jaisi badi khabrein aate hi "
+            "yahan banner dikhega aur (agar alerts ON hain to) WhatsApp/Telegram par "
+            "impact + action hint ke saath alert jayega."
+        )
+        st.session_state.newsnow_enabled = st.toggle(
+            "Enable NewsNow alerts",
+            value=bool(st.session_state.get("newsnow_enabled", True)),
+            key="newsnow_toggle",
+            help="Har 5 minute nayi headlines check hongi; sirf market-moving topics par alert jayega.",
+        )
+        _newsnow_col1, _newsnow_col2 = st.columns([3, 1], vertical_alignment="bottom")
+        if _newsnow_col2.button("🔄 Refresh news", key="newsnow_refresh_btn", width="stretch"):
+            try:
+                from stockapp import fetch_market_breaking_news as _fmbn
+                _fmbn.clear()
+            except Exception:
+                pass
+            st.rerun()
+        try:
+            from stockapp import fetch_market_breaking_news
+            _breaking = fetch_market_breaking_news()
+        except Exception as _exc:
+            _breaking = []
+            _newsnow_col1.caption(f"News feed unavailable ({type(_exc).__name__}).")
+        st.session_state.newsnow_latest = _breaking
+        if _breaking:
+            for _item in _breaking[:6]:
+                _sent = _item.get("sentiment", "Neutral")
+                _emoji = {"Negative": "🔴", "Positive": "🟢"}.get(_sent, "🟡")
+                st.markdown(
+                    f"{_emoji} **{_item.get('topic', 'News')} ({_sent})** — {_item.get('Title', '')}  \n"
+                    f"<span style='color:#64748b'>{_item.get('Publisher', '')} · {_item.get('Published', '')}</span>",
+                    unsafe_allow_html=True,
+                )
+                st.caption(f"Asar: {_item.get('impact', '')} · Action: {_item.get('action', '')}")
+        else:
+            st.info("Abhi koi market-moving headline nahi mili. Market hours me har 5 min me refresh hota hai.")
 
     resolved_key = resolve_gemini_api_key(st.session_state.ai_desk_gemini_key)
     with st.container(border=True):
