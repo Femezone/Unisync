@@ -8,3 +8,4 @@ stockapp/
 run_stockapp.ps1
 tests/test_trading_system.py
 .streamlit/secrets.stockapp.toml.example
+trader/
