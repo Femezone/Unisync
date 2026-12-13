@@ -55,6 +55,9 @@ EXAM_CUTOFF_SOURCES = {
     "JAC Chandigarh": ("https://jacchd.admissions.nic.in/", "Official JAC Chandigarh portal"),
     "Other state exam / counselling": ("https://nta.ac.in/", "Find the relevant official exam portal"),
 }
+CUSTOM_EXAM_OPTION = "Other / custom exam"
+EXAM_FEED_NAMES = list(EXAM_CUTOFF_SOURCES)
+EXAM_NAMES = EXAM_FEED_NAMES + [CUSTOM_EXAM_OPTION]
 EXAM_CUTOFF_FEED_HOSTS = {
     "JEE Main / JoSAA (NIT+)": ("josaa.admissions.nic.in",),
     "JEE Advanced / JoSAA (IITs)": ("josaa.admissions.nic.in",),
@@ -1691,7 +1694,23 @@ st.markdown("""
         margin-bottom: 0.65rem !important;
     }
     [data-testid="stSidebar"] div[data-testid="stExpander"] {
-        margin-top: 0.65rem !important;
+        margin-top: 0.9rem !important;
+    }
+    /* Logout ke neeche overlap fix: account caption wrap properly,
+       Logout button caption se chipke nahi, expander clearly neeche. */
+    [data-testid="stSidebar"] .stCaptionContainer p {
+        overflow-wrap: anywhere !important;
+        line-height: 1.5 !important;
+        margin-bottom: 0.35rem !important;
+        padding-bottom: 0.15rem !important;
+    }
+    [data-testid="stSidebar"] .st-key-logout {
+        margin-top: 0.5rem !important;
+        margin-bottom: 0.9rem !important;
+    }
+    [data-testid="stSidebar"] div[data-testid="stButton"] > button {
+        position: relative !important;
+        z-index: 1 !important;
     }
     [data-testid="stSidebar"] details {
         margin-top: 0 !important;
@@ -2740,18 +2759,6 @@ elif selected_step == "Step 3":
     else:
         st.success("✅ All documents ready")
 
-    st.markdown(f"""<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:6px 10px;margin-bottom:8px;font-size:0.7rem;"><b>Format Guide (exam-wise, auto-applied):</b> Photo: JPG {_photo_preset_label.split('(')[-1].rstrip(')')} White BG | Sign: JPG ({SIGN_SPEC[4]}) | Marksheets: PDF/JPG/PNG Max 2MB | Scorecard: PDF/JPG/PNG Max 2MB | Accepted: JPG, JPEG, PNG, PDF<br><span style="color:#64748b">Note: har exam ka exact size uske official brochure me confirm karein — upar selected exam ke hisab se preset auto-select hota hai.</span></div>""", unsafe_allow_html=True)
-
-    gemini_processing_consent = st.checkbox(
-        "I consent to send uploaded marksheets to Google Gemini for data extraction",
-        key="gemini_processing_consent",
-    )
-    if not gemini_processing_consent:
-        for state_key in tuple(st.session_state):
-            if state_key.startswith("gemini_extraction_"):
-                del st.session_state[state_key]
-
-    SIGN_PRESET = "Signature (350×140, 4-30KB)"
     # Per-exam photo/sign sizes vary (e.g. JEE/NTA vs NEET vs CUET have
     # slightly different specs). Pick by selected endpoint; falls back to
     # the NTA-style defaults. Format guide below updates accordingly.
@@ -2772,6 +2779,18 @@ elif selected_step == "Step 3":
         SIGN_SPEC = (350, 140, 4, 30, "350×140, 4-30KB")
     _photo_preset_label = f"Passport Photo ({PHOTO_SPEC[4]})"
     SIGN_PRESET = f"Signature ({SIGN_SPEC[4]})"
+
+    st.markdown(f"""<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:6px 10px;margin-bottom:8px;font-size:0.7rem;"><b>Format Guide (exam-wise, auto-applied):</b> Photo: JPG {_photo_preset_label.split('(')[-1].rstrip(')')} White BG | Sign: JPG ({SIGN_SPEC[4]}) | Marksheets: PDF/JPG/PNG Max 2MB | Scorecard: PDF/JPG/PNG Max 2MB | Accepted: JPG, JPEG, PNG, PDF<br><span style="color:#64748b">Note: har exam ka exact size uske official brochure me confirm karein — upar selected exam ke hisab se preset auto-select hota hai.</span></div>""", unsafe_allow_html=True)
+
+    gemini_processing_consent = st.checkbox(
+        "I consent to send uploaded marksheets to Google Gemini for data extraction",
+        key="gemini_processing_consent",
+    )
+    if not gemini_processing_consent:
+        for state_key in tuple(st.session_state):
+            if state_key.startswith("gemini_extraction_"):
+                del st.session_state[state_key]
+
     if is_counseling or not st.session_state.application_type:
         items = [("👤 Passport Photo", has_photo, "photo", f"JPG ({PHOTO_SPEC[4]}) White BG"), ("✍ Signature", has_sign, "sign", f"JPG ({SIGN_SPEC[4]})"), ("🎓 Class 10th", has_10th, "10th", "PDF/JPG/PNG Max 2MB"), ("📝 Class 12th", has_12th, "12th", "PDF/JPG/PNG Max 2MB"), ("📊 Score/Rank", has_score, "score_entry", "AIR/Rank"), ("📄 Scorecard PDF/JPG", has_scorecard, "scorecard", "PDF/JPG/PNG Max 2MB")]
     else:
@@ -3479,108 +3498,104 @@ elif selected_step == "Step 4":
     if st.session_state.selected_autofill:
         st.success(f"✅ {len(st.session_state.selected_autofill)} AutoFill method selected")
         if data and st.session_state.selected_endpoints:
-            selected_exam = st.selectbox(
-                "Open this exam/counselling portal", st.session_state.selected_endpoints,
-                key="autofill_portal_choice",
-                help="Aap jitne exams chunein, un sabke liye AutoFill data taiyar rahega — portal yahan se choose karein.",
-            ) if len(st.session_state.selected_endpoints) > 1 else st.session_state.selected_endpoints[0]
-            portal = get_direct(selected_exam)
-            portal_host = (urlsplit(portal).hostname or "").lower()
-            extension_supports_portal = any(
-                portal_host == host or portal_host.endswith("." + host)
-                for host in ALLOWED_HOSTS
-            )
-            if not extension_supports_portal:
-                st.warning("The selected official site is not currently supported by the UniSync extension.")
-                st.link_button("Open selected official site", portal, type="primary")
-            else:
-                handoff_payload = (
-                    json.dumps(data["json"], ensure_ascii=True)
-                    .replace("<", "\\u003c")
-                    .replace(">", "\\u003e")
-                    .replace("&", "\\u0026")
+            for selected_exam in st.session_state.selected_endpoints:  # Step 2 wali selection hi use hoti hai - dobara select nahi
+                portal = get_direct(selected_exam)
+                portal_host = (urlsplit(portal).hostname or "").lower()
+                extension_supports_portal = any(
+                    portal_host == host or portal_host.endswith("." + host)
+                    for host in ALLOWED_HOSTS
                 )
-                portal_url = json.dumps(portal, ensure_ascii=True)
-                components.html(
-                    f"""
-                <div style="font-family:sans-serif">
-                  <button id="unisync-continue" style="border:0;border-radius:8px;background:#1d4ed8;color:white;padding:11px 18px;font-size:15px;font-weight:600;cursor:pointer">
-                    Continue to {esc(selected_exam)}
-                  </button>
-                  <span id="unisync-handoff-status" style="margin-left:10px;font-size:13px"></span>
-                </div>
-                <script>
-                  const reviewedData = {handoff_payload};
-                  const examUrl = {portal_url};
-                  const continueButton = document.getElementById('unisync-continue');
-                  const status = document.getElementById('unisync-handoff-status');
-                  let portalTab = null;
-                  let handoffTimer = null;
-                  let pingRequestId = null;
+                if not extension_supports_portal:
+                    st.warning("The selected official site is not currently supported by the UniSync extension.")
+                    st.link_button("Open selected official site", portal, type="primary")
+                else:
+                    handoff_payload = (
+                        json.dumps(data["json"], ensure_ascii=True)
+                        .replace("<", "\\u003c")
+                        .replace(">", "\\u003e")
+                        .replace("&", "\\u0026")
+                    )
+                    portal_url = json.dumps(portal, ensure_ascii=True)
+                    components.html(
+                        f"""
+                    <div style="font-family:sans-serif">
+                      <button id="unisync-continue" style="border:0;border-radius:8px;background:#1d4ed8;color:white;padding:11px 18px;font-size:15px;font-weight:600;cursor:pointer">
+                        Continue to {esc(selected_exam)}
+                      </button>
+                      <span id="unisync-handoff-status" style="margin-left:10px;font-size:13px"></span>
+                    </div>
+                    <script>
+                      const reviewedData = {handoff_payload};
+                      const examUrl = {portal_url};
+                      const continueButton = document.getElementById('unisync-continue');
+                      const status = document.getElementById('unisync-handoff-status');
+                      let portalTab = null;
+                      let handoffTimer = null;
+                      let pingRequestId = null;
 
-                  window.addEventListener('message', event => {{
-                    if (event.source !== window.parent ||
-                        event.origin !== window.location.origin || !event.data) return;
-                    if (event.data.type === 'unisync-pong' &&
-                        event.data.requestId === pingRequestId) {{
-                      window.clearTimeout(handoffTimer);
-                      pingRequestId = null;
-                      status.textContent = 'Extension detected. Sending reviewed data…';
-                      window.parent.postMessage({{
-                        type: 'unisync-handoff',
-                        data: reviewedData
-                      }}, window.location.origin);
-                      handoffTimer = window.setTimeout(() => {{
+                      window.addEventListener('message', event => {{
+                        if (event.source !== window.parent ||
+                            event.origin !== window.location.origin || !event.data) return;
+                        if (event.data.type === 'unisync-pong' &&
+                            event.data.requestId === pingRequestId) {{
+                          window.clearTimeout(handoffTimer);
+                          pingRequestId = null;
+                          status.textContent = 'Extension detected. Sending reviewed data…';
+                          window.parent.postMessage({{
+                            type: 'unisync-handoff',
+                            data: reviewedData
+                          }}, window.location.origin);
+                          handoffTimer = window.setTimeout(() => {{
+                            if (portalTab) portalTab.close();
+                            status.textContent = 'The extension did not accept the data. Reload UniSync AutoFill and try again.';
+                            continueButton.disabled = false;
+                          }}, 8000);
+                          return;
+                        }}
+                        if (event.data.type !== 'unisync-handoff-result') return;
+                        window.clearTimeout(handoffTimer);
+                        if (!event.data.ok) {{
+                          if (portalTab) portalTab.close();
+                          status.textContent = event.data.message || 'Could not send data to the extension.';
+                          continueButton.disabled = false;
+                          return;
+                        }}
+                        if (portalTab) portalTab.location.replace(examUrl);
+                        status.textContent = 'Data sent. On the exam site, click the UniSync extension and Fill this page, then review each field.';
+                      }});
+
+                      continueButton.addEventListener('click', () => {{
                         if (portalTab) portalTab.close();
-                        status.textContent = 'The extension did not accept the data. Reload UniSync AutoFill and try again.';
-                        continueButton.disabled = false;
-                      }}, 8000);
-                      return;
-                    }}
-                    if (event.data.type !== 'unisync-handoff-result') return;
-                    window.clearTimeout(handoffTimer);
-                    if (!event.data.ok) {{
-                      if (portalTab) portalTab.close();
-                      status.textContent = event.data.message || 'Could not send data to the extension.';
-                      continueButton.disabled = false;
-                      return;
-                    }}
-                    if (portalTab) portalTab.location.replace(examUrl);
-                    status.textContent = 'Data sent. On the exam site, click the UniSync extension and Fill this page, then review each field.';
-                  }});
-
-                  continueButton.addEventListener('click', () => {{
-                    if (portalTab) portalTab.close();
-                    portalTab = window.open('about:blank', '_blank');
-                    if (!portalTab) {{
-                      status.textContent = 'Your browser blocked the new tab. Allow pop-ups for UniSync and try again.';
-                      return;
-                    }}
-                    continueButton.disabled = true;
-                    status.textContent = 'Checking for UniSync AutoFill…';
-                    pingRequestId = Date.now() + '-' + Math.random().toString(36).slice(2);
-                    window.parent.postMessage({{
-                      type: 'unisync-ping',
-                      requestId: pingRequestId
-                    }}, window.location.origin);
-                    handoffTimer = window.setTimeout(() => {{
-                      pingRequestId = null;
-                      if (portalTab) portalTab.close();
-                      status.textContent = 'Pehle Extension Install karo - UniSync AutoFill ZIP download karke install/reload karo, phir try karo.';
-                      continueButton.disabled = false;
-                    }}, 2000);
-                  }});
-                </script>
-                """,
-                    height=64,
-                    scrolling=False,
-                )
-                st.caption(
-                    "The reviewed details are saved to the UniSync extension and the selected official site opens. "
-                    "On that site, click the extension and Fill this page. UniSync will not upload documents or submit the form."
-                )
+                        portalTab = window.open('about:blank', '_blank');
+                        if (!portalTab) {{
+                          status.textContent = 'Your browser blocked the new tab. Allow pop-ups for UniSync and try again.';
+                          return;
+                        }}
+                        continueButton.disabled = true;
+                        status.textContent = 'Checking for UniSync AutoFill…';
+                        pingRequestId = Date.now() + '-' + Math.random().toString(36).slice(2);
+                        window.parent.postMessage({{
+                          type: 'unisync-ping',
+                          requestId: pingRequestId
+                        }}, window.location.origin);
+                        handoffTimer = window.setTimeout(() => {{
+                          pingRequestId = null;
+                          if (portalTab) portalTab.close();
+                          status.textContent = 'Pehle Extension Install karo - UniSync AutoFill ZIP download karke install/reload karo, phir try karo.';
+                          continueButton.disabled = false;
+                        }}, 2000);
+                      }});
+                    </script>
+                    """,
+                        height=64,
+                        scrolling=False,
+                    )
+                    st.caption(
+                        "The reviewed details are saved to the UniSync extension and the selected official site opens. "
+                        "On that site, click the extension and Fill this page. UniSync will not upload documents or submit the form."
+                    )
         elif not st.session_state.selected_endpoints:
-            st.info("Select one exam in Step 2 to use the one-click handoff.")
+            st.info("Step 2 me exam/counselling select karein - wahi yahan use hoga, dobara select ki zaroorat nahi.")
         with st.expander("Manual setup / JSON backup"):
             st.caption("Install the extension once, then use the one-click handoff above. JSON copy is available as a fallback.")
             st.code(json_str, language="json")
@@ -3601,9 +3616,10 @@ elif selected_step == "Step 4":
         st.markdown("#### 🎯 Apply Now - Step 2 me exam(s) select karein - Phir official portal links yahan dikhenge")
 
     if not st.session_state.selected_endpoints:
-        st.info("Select exams in Step 2 to filter - Showing all popular exams below")
-        display_endpoints = ["JEE Main", "BITSAT", "NEET UG - MBBS, BDS", "CUET UG - DU, BHU, JNU, AMU", "JoSAA - IIT, NIT, IIIT, GFTI", "LNMIIT Jaipur", "REAP Rajasthan - Govt & Pvt Colleges Rajasthan - RTU, JECRC, SKIT, Poornima, Arya", "MCC NEET UG - MBBS, BDS (AIIMS, JIPMER)"]
+        st.info("Step 2 me exam/counselling select karein - wahi yahan dikhega. Dobara select karne ki zaroorat nahi.")
+        display_endpoints = []
     else:
+        st.caption("Step 2 me select kiye exams ke official links:")
         display_endpoints = st.session_state.selected_endpoints
 
     cols = st.columns(2)
@@ -3625,9 +3641,6 @@ elif selected_step == "Step 5":
     st.markdown('## Step 5: College Choices + Multi-Exam Cutoff Data')
     st.caption("Build preferences for national and state exams, including JEE/JoSAA, NEET, BITSAT, CUET, CLAT, REAP, COMEDK, GATE, KCET, MHT-CET, WBJEE, UPTAC, JAC, and other state counselling.")
 
-    CUSTOM_EXAM_OPTION = "Other / custom exam"
-    EXAM_FEED_NAMES = list(EXAM_CUTOFF_SOURCES)
-    EXAM_NAMES = EXAM_FEED_NAMES + [CUSTOM_EXAM_OPTION]
     if "choices" not in st.session_state:
         st.session_state.choices = []
     if "exam_cutoffs" not in st.session_state:
