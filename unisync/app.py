@@ -2336,6 +2336,7 @@ STEP_LABELS = {
     "Step 5": "🏛️ Step 5 · Colleges & Cutoffs",
     "Step 6": "📈 Step 6 · Predictor",
     "Step 7": "🤖 Step 7 · AI Support",
+    "Scholarships": "💰 Scholarships",
 }
 STEP_DISPLAY = {
     name: (("✅ " if _done.get(name) else "") + label)
@@ -2361,93 +2362,47 @@ with st.sidebar:
             st.logout()
         else:
             st.rerun()
-# ---------------- SIDEBAR: SCHOLARSHIPS + PRIVACY ----------------
-    # NOTE: expander sidebar block ke ANDAR hi hona chahiye (indent 4),
-    # warna main-area me render hokar Logout par overlap karta hai.
-    with st.expander("💰 Scholarships & Privacy", expanded=False):
-        st.markdown("""
-        <div style="background:#0f172a;color:white;padding:12px;border-radius:10px;margin-bottom:12px;">
-        <div style="font-size:0.95rem;font-weight:800;">💰 Scholarship Details - UG & PG</div>
-        <div style="font-size:0.65rem;color:#94a3b8;margin-top:3px;">Click Apply - With dates & links</div>
-        </div>
-        """, unsafe_allow_html=True)
-
-        sch_search = st.text_input("🔍 Search scholarship", placeholder="Search NSP, Vidya Lakshmi, Rajasthan, US, Fulbright...", key="sch_search_final", label_visibility="collapsed")
-
-        tab_ug, tab_pg = st.tabs(["🎓 UG", "🎓 PG"])
-
-        def render_sch_card(sch):
-            if sch_search and sch_search.lower() not in (sch["name"] + sch["desc"] + sch["type"]).lower():
-                return False
-            st.markdown(f"""
-            <div style="background:white;border:1px solid #e2e8f0;border-left:4px solid #1e40af;border-radius:8px;padding:10px 10px 4px 10px;margin-bottom:0px;">
-            <div style="font-size:0.8rem;font-weight:700;color:#0f172a;line-height:1.2;">{sch['name']}</div>
-            <div style="font-size:0.65rem;color:#22c55e;font-weight:600;margin:3px 0;">💰 {sch['amount']}</div>
-            <div style="font-size:0.6rem;color:#1e40af;font-weight:600;">📅 {sch['deadline']} | {sch['type']}</div>
-            <div style="font-size:0.62rem;color:#475569;margin:4px 0 0 0;line-height:1.3;">{sch['desc']}</div>
-            </div>
-            """, unsafe_allow_html=True)
-            st.link_button(f"🔗 Apply - {sch['name'][:22]}", sch['link'], use_container_width=True, type="secondary")
-            st.caption(f"{sch['link']}")
-            st.markdown("<div style='margin-bottom:10px;'></div>", unsafe_allow_html=True)
-            return True
-
-        with tab_ug:
-            st.caption(f"{len(SCHOLARSHIP_UG)} UG scholarships - PM Vidya Lakshmi, Rajasthan Abroad, US, etc")
-            for sch in SCHOLARSHIP_UG:
-                render_sch_card(sch)
-
-        with tab_pg:
-            st.caption(f"{len(SCHOLARSHIP_PG)} PG scholarships - GATE, Fulbright US, Chevening UK, DAAD, etc")
-            for sch in SCHOLARSHIP_PG:
-                render_sch_card(sch)
-
-        st.markdown("---")
-        st.link_button("🔗 NSP Portal", "https://scholarships.gov.in", use_container_width=True)
-        st.link_button("🔗 PM Vidya Lakshmi", "https://www.vidyalakshmi.co.in", use_container_width=True)
-        st.link_button("🔗 Rajasthan SJE", "https://sje.rajasthan.gov.in", use_container_width=True)
-        st.link_button("🔗 USIEF Fulbright US", "https://www.usief.org.in", use_container_width=True)
-
-        # --- Privacy (DPDP Act 2023) ---
-        st.markdown("---")
-        st.markdown("**🔒 Your data & privacy**")
-        st.caption("Enable encrypted-storage consent in Step 3 beside your document uploads.")
-        if st.session_state.get("vault_load_status"):
-            st.error(st.session_state.vault_load_status)
-        if not _has_persistent_account():
-            st.caption("Guest data is temporary. Sign in with Google, email, or mobile OTP to save records between sessions.")
-        elif not VAULT_READY:
-            st.error("Encrypted storage is unavailable because the vault key is not configured.")
-        elif st.session_state.get("consent") and st.session_state.get("vault_save_status"):
-            st.caption(st.session_state.vault_save_status)
-        elif not st.session_state.get("consent"):
-            st.caption(
-                "Enable storage consent to retain your profile and academic records between logins. "
-                "Records stay encrypted in this computer's data folder until you delete them or remove the vault files/key."
+    with st.expander("🔒 Privacy & my data", expanded=False):
+            # --- Privacy (DPDP Act 2023) ---
+            st.markdown("---")
+            st.markdown("**🔒 Your data & privacy**")
+            st.caption("Enable encrypted-storage consent in Step 3 beside your document uploads.")
+            if st.session_state.get("vault_load_status"):
+                st.error(st.session_state.vault_load_status)
+            if not _has_persistent_account():
+                st.caption("Guest data is temporary. Sign in with Google, email, or mobile OTP to save records between sessions.")
+            elif not VAULT_READY:
+                st.error("Encrypted storage is unavailable because the vault key is not configured.")
+            elif st.session_state.get("consent") and st.session_state.get("vault_save_status"):
+                st.caption(st.session_state.vault_save_status)
+            elif not st.session_state.get("consent"):
+                st.caption(
+                    "Enable storage consent to retain your profile and academic records between logins. "
+                    "Records stay encrypted in this computer's data folder until you delete them or remove the vault files/key."
+                )
+            if st.session_state.get("vault_load_status"):
+                export_data = b""
+            else:
+                exported = (
+                    export_user_data(st.session_state.get("vault_identity") or st.session_state.user_email)
+                    if VAULT_READY else None
+                ) or st.session_state.vault_data
+                export_data = json.dumps(exported, indent=2, ensure_ascii=False).encode("utf-8")
+            st.download_button(
+                "📥 Download my data",
+                data=export_data,
+                file_name="my-unisync-data.json",
+                mime="application/json",
+                use_container_width=True,
+                key="dl_my_data",
+                disabled=bool(st.session_state.get("vault_load_status")),
+                help="Resolve the vault load error before exporting." if st.session_state.get("vault_load_status") else None,
             )
-        if st.session_state.get("vault_load_status"):
-            export_data = b""
-        else:
-            exported = (
-                export_user_data(st.session_state.get("vault_identity") or st.session_state.user_email)
-                if VAULT_READY else None
-            ) or st.session_state.vault_data
-            export_data = json.dumps(exported, indent=2, ensure_ascii=False).encode("utf-8")
-        st.download_button(
-            "📥 Download my data",
-            data=export_data,
-            file_name="my-unisync-data.json",
-            mime="application/json",
-            use_container_width=True,
-            key="dl_my_data",
-            disabled=bool(st.session_state.get("vault_load_status")),
-            help="Resolve the vault load error before exporting." if st.session_state.get("vault_load_status") else None,
-        )
-        if st.button("🗑 Delete all my data", use_container_width=True, key="del_my_data"):
-            if VAULT_READY:
-                delete_user_data(st.session_state.get("vault_identity") or st.session_state.user_email)
-            st.session_state.clear()
-            st.rerun()
+            if st.button("🗑 Delete all my data", use_container_width=True, key="del_my_data"):
+                if VAULT_READY:
+                    delete_user_data(st.session_state.get("vault_identity") or st.session_state.user_email)
+                st.session_state.clear()
+                st.rerun()
 
 if selected_step == "Step 1":
     # ---------------- PROGRESS ----------------
@@ -4476,3 +4431,65 @@ elif selected_step == "Step 7":
 
     st.markdown("---")
     st.markdown("""<div style="background:#0f172a;color:#cbd5e1;padding:10px;border-radius:8px;text-align:center;font-size:0.7rem;">🎓 UniSync - Steps 1-7 | Encrypted vault | Click-only AutoFill - always check every field before you submit</div>""", unsafe_allow_html=True)
+
+elif selected_step == "Scholarships":
+    # ---------------- SCHOLARSHIPS ----------------
+    st.markdown("---")
+    st.markdown("## 💰 Scholarships")
+    st.caption("UG & PG scholarships with amounts, deadlines and official apply links. Dates can change — always confirm on the official portal before applying.")
+    sch_search = st.text_input("🔍 Search scholarship", placeholder="Search NSP, Vidya Lakshmi, Rajasthan, US, Fulbright...", key="sch_search_final", label_visibility="collapsed")
+    tab_ug, tab_pg = st.tabs(["🎓 UG", "🎓 PG"])
+
+    def render_sch_card(sch):
+        if sch_search and sch_search.lower() not in (sch["name"] + sch["desc"] + sch["type"]).lower():
+            return False
+        st.markdown(f"""
+        <div style="background:white;border:1px solid #e2e8f0;border-left:4px solid #1e40af;border-radius:8px;padding:10px 12px 4px 12px;height:100%;">
+        <div style="font-size:0.95rem;font-weight:700;color:#0f172a;line-height:1.25;">{sch['name']}</div>
+        <div style="font-size:0.8rem;color:#22c55e;font-weight:600;margin:3px 0;">💰 {sch['amount']}</div>
+        <div style="font-size:0.75rem;color:#1e40af;font-weight:600;">📅 {sch['deadline']} | {sch['type']}</div>
+        <div style="font-size:0.8rem;color:#475569;margin:4px 0 0 0;line-height:1.35;">{sch['desc']}</div>
+        </div>
+        """, unsafe_allow_html=True)
+        st.link_button(f"🔗 Apply - {sch['name'][:28]}", sch['link'], use_container_width=True, type="secondary")
+        st.caption(sch['link'])
+        return True
+
+    def render_sch_list(items):
+        # render in 2-column rows
+        filtered = []
+        for s in items:
+            if not sch_search or sch_search.lower() in (s["name"] + s["desc"] + s["type"]).lower():
+                filtered.append(s)
+        if not filtered:
+            st.info("No scholarship matches your search.")
+            return
+        for r in range(0, len(filtered), 2):
+            row = filtered[r:r + 2]
+            cols = st.columns(2)
+            for ci, sch_item in enumerate(row):
+                with cols[ci]:
+                    render_sch_card(sch_item)
+
+    with tab_ug:
+        st.caption(f"{len(SCHOLARSHIP_UG)} UG scholarships - PM Vidya Lakshmi, Rajasthan Abroad, US, etc")
+        render_sch_list(SCHOLARSHIP_UG)
+
+    with tab_pg:
+        st.caption(f"{len(SCHOLARSHIP_PG)} PG scholarships - GATE, Fulbright US, Chevening UK, DAAD, etc")
+        render_sch_list(SCHOLARSHIP_PG)
+
+    st.markdown("---")
+    st.markdown("#### Quick portal links")
+    _lnk_cols = st.columns(4)
+    for _ci, (_label, _url) in enumerate([
+        ("🔗 NSP Portal", "https://scholarships.gov.in"),
+        ("🔗 PM Vidya Lakshmi", "https://www.vidyalakshmi.co.in"),
+        ("🔗 Rajasthan SJE", "https://sje.rajasthan.gov.in"),
+        ("🔗 USIEF Fulbright US", "https://www.usief.org.in"),
+    ]):
+        with _lnk_cols[_ci]:
+            st.link_button(_label, _url, use_container_width=True)
+
+    st.markdown("---")
+    st.markdown("""<div style="background:#0f172a;color:#cbd5e1;padding:10px;border-radius:8px;text-align:center;font-size:0.7rem;">🎓 UniSync - Steps 1-7 + Scholarships | Encrypted vault | Click-only AutoFill - always check every field before you submit</div>""", unsafe_allow_html=True)
