@@ -1704,6 +1704,14 @@ st.markdown("""
         margin-bottom: 0.35rem !important;
         padding-bottom: 0.15rem !important;
     }
+    [data-testid="stSidebar"] div[data-testid="stCaptionContainer"] {
+        margin-bottom: 0.6rem !important;
+        padding-bottom: 0.25rem !important;
+    }
+    [data-testid="stSidebar"] hr {
+        margin-top: 0.75rem !important;
+        margin-bottom: 0.75rem !important;
+    }
     [data-testid="stSidebar"] .st-key-logout {
         margin-top: 0.5rem !important;
         margin-bottom: 0.9rem !important;
@@ -2353,8 +2361,9 @@ with st.sidebar:
             st.logout()
         else:
             st.rerun()
-
 # ---------------- SIDEBAR: SCHOLARSHIPS + PRIVACY ----------------
+    # NOTE: expander sidebar block ke ANDAR hi hona chahiye (indent 4),
+    # warna main-area me render hokar Logout par overlap karta hai.
     with st.expander("💰 Scholarships & Privacy", expanded=False):
         st.markdown("""
         <div style="background:#0f172a;color:white;padding:12px;border-radius:10px;margin-bottom:12px;">
@@ -2439,7 +2448,6 @@ with st.sidebar:
                 delete_user_data(st.session_state.get("vault_identity") or st.session_state.user_email)
             st.session_state.clear()
             st.rerun()
-
 
 if selected_step == "Step 1":
     # ---------------- PROGRESS ----------------
