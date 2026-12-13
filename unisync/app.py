@@ -398,11 +398,14 @@ def _write(path, data: bytes):
         pass
 
 
-def save_user_data(identity, vault_data, selected_endpoints, gov_linked, exam_deadlines=None, storage_consent=False) -> bool:
+def save_user_data(identity, vault_data, selected_endpoints, gov_linked, exam_deadlines=None, storage_consent=False, application_type="", choices=None, exam_cutoffs=None, allotments=None) -> bool:
     try:
         uid = user_id(identity)
         payload = {"vault_data": vault_data, "selected_endpoints": selected_endpoints,
                    "gov_linked": gov_linked, "exam_deadlines": exam_deadlines or {},
+                   "application_type": application_type or "",
+                   "choices": choices or [], "exam_cutoffs": exam_cutoffs or [],
+                   "allotments": allotments or [],
                    "storage_consent": bool(storage_consent),
                    "consent_at": datetime.now().isoformat() if storage_consent else "",
                    "saved_at": datetime.now().isoformat()}
@@ -694,8 +697,8 @@ window.addEventListener('message', event => {
 
 BACKGROUND_JS = r"""
 const APP_ORIGINS = __APP_ORIGINS__;
-const PERSONAL_FIELDS = ['fullName', 'fatherName', 'motherName', 'mobile', 'email', 'dob', 'category', 'roll_no'];
-const ACADEMIC_FIELDS = ['class10_percentage', 'class12_percentage'];
+const PERSONAL_FIELDS = ['fullName', 'fatherName', 'motherName', 'mobile', 'email', 'dob', 'category', 'roll_no', 'gender', 'nationality', 'address', 'city', 'state', 'pin_code', 'domicile_state', 'application_no', 'category_cert_no', 'pwd_status', 'annual_income'];
+const ACADEMIC_FIELDS = ['class10_percentage', 'class12_percentage', 'board10', 'school10', 'year10', 'board12', 'school12', 'year12'];
 
 function cleanFields(value, allowedFields) {
   const clean = {};
@@ -810,14 +813,37 @@ function fillForm(D) {
     ['email',      /(e-?mail)/, /(parent|father|mother|guardian|alternate)/],
     ['dob',        /(dob|date.?of.?birth|birth.?date)/, /(place|state|city|country|day|month|year)/],
     ['category',   /(category|caste)/, /(sub|certificate|number|no$)/],
+    ['category_cert_no', /(category.?cert.*(no|number)|caste.?cert.*(no|number)|certificate.?number)/, null],
+    ['gender',     /(^|[^a-z])gender([^a-z]|$)|(^|[^a-z])sex([^a-z]|$)/, /(mother|father|parent)/],
+    ['nationality', /nationality/, null],
+    ['address',    /(permanent.?address|correspondence.?address|postal.?address|(^|[^a-z])address([^a-z]|$))/, /(e-?mail|ip.?address|website|web.?address)/],
+    ['city',       /(city|town)/, /(state|pin|postal)/],
+    ['domicile_state', /(domicile.*state|state.*domicile|domicile)/, null],
+    ['state',      /(state|province)/, /(city|pin|postal|domicile)/],
+    ['pin_code',   /(pin.?code|postal.?code|pincode|zip.?code)/, null],
+    ['application_no', /(application.?no|application.?number|application.?id)/, /(registration|roll)/],
+    ['pwd_status', /(pwd|person.?with.?disability|differently.?abled|disabilit)/, null],
+    ['annual_income', /(annual.?income|family.?income|parental.?income)/, null],
     ['score',      /(rank|score|air)/, /(category|cut.?off)/],
-    ['class10_percentage', /(10th|tenth|class.?x\b|secondary).*(percent|marks|%)|(percent|marks|%).*(10th|tenth|secondary)/, null],
-    ['class12_percentage', /(12th|twelfth|class.?xii|senior.?secondary).*(percent|marks|%)|(percent|marks|%).*(12th|twelfth)/, null],
+    ['board10',    /(10th|tenth|class.?x\b|class ?10\b|secondary).*(board)|(board).*(10th|tenth|class.?x\b|class ?10\b|secondary)/, /(percent|marks|school)/],
+    ['school10',   /(10th|tenth|class.?x\b|class ?10\b|secondary).*(school|institution)|(school).*(10th|tenth|class.?x\b|class ?10\b|secondary)/, /(board|percent|marks)/],
+    ['year10',     /((10th|tenth|class.?x\b|class ?10\b|secondary).*(year.?of.?passing|passing.?year|(^|[^a-z])year([^a-z]|$))|(year.?of.?passing|passing.?year).*(10th|tenth|class.?x\b|class ?10\b|secondary))/, /(board|school|percent|marks)/],
+    ['board12',    /(12th|twelfth|class.?xii|class ?12\b|senior.?secondary).*(board)|(board).*(12th|twelfth|class.?xii|class ?12\b|senior.?secondary)/, /(percent|marks|school)/],
+    ['school12',   /(12th|twelfth|class.?xii|class ?12\b|senior.?secondary).*(school|institution)|(school).*(12th|twelfth|class.?xii|class ?12\b|senior.?secondary)/, /(board|percent|marks)/],
+    ['year12',     /((12th|twelfth|class.?xii|class ?12\b|senior.?secondary).*(year.?of.?passing|passing.?year|(^|[^a-z])year([^a-z]|$))|(year.?of.?passing|passing.?year).*(12th|twelfth|class.?xii|class ?12\b|senior.?secondary))/, /(board|school|percent|marks)/],
+    ['class10_percentage', /(10th|tenth|class.?x\b|class ?10\b|secondary).*(percent|percentage|marks.?obtained|marks.?secured|aggregate|%)|(percent|percentage|marks.?obtained|%).*(10th|tenth|secondary)/, /(board|school|year)/],
+    ['class12_percentage', /(12th|twelfth|class.?xii|class ?12\b|senior.?secondary).*(percent|percentage|marks.?obtained|marks.?secured|aggregate|%)|(percent|percentage|marks.?obtained|%).*(12th|twelfth)/, /(board|school|year)/],
   ];
   const VAL = { fullName: P.fullName, fatherName: P.fatherName, motherName: P.motherName, mobile: P.mobile,
                 email: P.email, dob: P.dob, category: P.category, roll_no: P.roll_no,
+                gender: P.gender, nationality: P.nationality, address: P.address, city: P.city,
+                state: P.state, pin_code: P.pin_code, domicile_state: P.domicile_state,
+                application_no: P.application_no, category_cert_no: P.category_cert_no,
+                pwd_status: P.pwd_status, annual_income: P.annual_income,
                 score: D.score, class10_percentage: A.class10_percentage,
-                class12_percentage: A.class12_percentage };
+                class12_percentage: A.class12_percentage,
+                board10: A.board10, school10: A.school10, year10: A.year10,
+                board12: A.board12, school12: A.school12, year12: A.year12 };
 
   function labelText(el) {
     const parts = [];
@@ -917,7 +943,7 @@ function fillForm(D) {
 def create_extension_zip() -> bytes:
     app_origins = _extension_app_origins(st.context.url)
     manifest = {
-        "manifest_version": 3, "name": "UniSync AutoFill", "version": "2.4",
+        "manifest_version": 3, "name": "UniSync AutoFill", "version": "2.5",
         "description": "Saves reviewed UniSync data and fills supported exam form fields only after you click.",
         "permissions": ["storage", "activeTab", "scripting"],
         "action": {"default_popup": "popup.html"},
@@ -946,9 +972,19 @@ def autofill_json(personal: dict, scores: dict) -> dict:
         "personal": {"fullName": personal.get("name", ""), "fatherName": personal.get("fatherName", ""),
                      "motherName": personal.get("motherName", ""), "mobile": personal.get("mobile", ""),
                      "email": personal.get("email", ""), "dob": personal.get("dob", ""),
-                     "category": personal.get("category", ""), "roll_no": personal.get("roll_no", "")},
+                     "category": personal.get("category", ""), "roll_no": personal.get("roll_no", ""),
+                     "gender": personal.get("gender", ""), "nationality": personal.get("nationality", ""),
+                     "address": personal.get("address", ""), "city": personal.get("city", ""),
+                     "state": personal.get("state", ""), "pin_code": personal.get("pin_code", ""),
+                     "domicile_state": personal.get("domicile_state", ""),
+                     "application_no": personal.get("application_no", ""),
+                     "category_cert_no": personal.get("category_cert_no", ""),
+                     "pwd_status": personal.get("pwd_status", ""), "annual_income": personal.get("annual_income", "")},
         "academic": {"class10_percentage": personal.get("class10_percentage", ""),
-                     "class12_percentage": personal.get("class12_percentage", "")},
+                     "class12_percentage": personal.get("class12_percentage", ""),
+                     "board10": personal.get("board10", ""), "school10": personal.get("school10", ""),
+                     "year10": personal.get("year10", ""), "board12": personal.get("board12", ""),
+                     "school12": personal.get("school12", ""), "year12": personal.get("year12", "")},
         "score": list(scores.values())[0] if scores else "",
     }
 
@@ -1011,7 +1047,8 @@ def extract_text(data: bytes, kind: str):
         "non-English text. Preserve names in their original script, use English JSON field names, "
         "and normalize numeric marks and dates to Arabic numerals (date_of_birth as DD-MM-YYYY). "
         "Return only a JSON object with string values for "
-        "student_name, father_name, mother_name, roll_number, date_of_birth, and percentage, plus "
+        "student_name, father_name, mother_name, roll_number, date_of_birth, percentage, "
+        "board_name, school_name, and passing_year, plus "
         "a subjects array. Each subjects item must contain subject, marks_obtained, and maximum_marks. "
         "Extract each subject's individual obtained and maximum marks as numbers, regardless of "
         "the subject name's language. If the document shows obtained marks but no maximum for a "
@@ -1049,6 +1086,9 @@ def extract_text(data: bytes, kind: str):
         ("roll_number", "Roll No"),
         ("date_of_birth", "Date of Birth"),
         ("percentage", "Percentage"),
+        ("board_name", "Board"),
+        ("school_name", "School"),
+        ("passing_year", "Year"),
     )
     lines = []
     for field, label in labels:
@@ -1239,6 +1279,17 @@ def parse_marksheet(text: str):
         r"enrol(?:ment)?\s*(?:no\.?|number)",
     ), 40).strip(" \t:=-./\\")
     put("roll_no", roll_number, 0.75)
+    put("board", labeled_value((
+        r"board(?:\s+of\s+(?:secondary|intermediate|education))?", r"बोर्ड",
+    ), 60), 0.6)
+    put("school", labeled_value((
+        r"school(?:\s+name)?", r"institution\s+name", r"स्कूल", r"विद्यालय",
+    ), 80), 0.6)
+    _year_match = re.search(r"\b(?:19|20)\d{2}\b", labeled_value((
+        r"year\s+of\s+(?:passing|admission|completion)", r"passing\s+year", r"session", r"वर्ष",
+    ), 40))
+    if _year_match:
+        put("year", _year_match.group(0), 0.6)
 
     # A DOB is accepted only when the date is explicitly attached to a birth label.
     dob_value = labeled_value((
@@ -1728,6 +1779,8 @@ for _k, _v in _defaults.items():
     if _k not in st.session_state:
         st.session_state[_k] = _v
 st.session_state.setdefault("exam_deadlines", {})
+st.session_state.setdefault("choices", [])
+st.session_state.setdefault("allotments", [])
 
 
 def persistent_storage_blocker():
@@ -1765,6 +1818,10 @@ def persist():
         st.session_state.gov_linked,
         st.session_state.exam_deadlines,
         storage_consent=bool(st.session_state.get("consent")),
+        application_type=st.session_state.get("application_type", ""),
+        choices=st.session_state.get("choices", []),
+        exam_cutoffs=st.session_state.get("exam_cutoffs", []),
+        allotments=st.session_state.get("allotments", []),
     )
     st.session_state.vault_save_status = (
         "Your academic profile is saved in the encrypted vault."
@@ -1780,16 +1837,40 @@ def finish_login(email, name, vault_identity=None):
     st.session_state.user_name = name
     identity = vault_identity or email
     st.session_state.vault_identity = identity
-    try:
-        saved = load_user_data(identity) if VAULT_READY else None
-    except RuntimeError as exc:
-        saved = None
-        st.session_state.vault_load_status = str(exc)
+    saved = None
+    loaded_identity = identity
+    if VAULT_READY:
+        # Same email se dusri login-method (Google vs password) par bhi
+        # purana saved data mile, isliye identity candidates try karte hain.
+        _candidates = [identity]
+        if identity != email:
+            _candidates.append(email)
+        if not identity.startswith("password:"):
+            _candidates.append(f"password:{email}")
+        for _cand in dict.fromkeys(_candidates):
+            try:
+                saved = load_user_data(_cand)
+            except RuntimeError as exc:
+                st.session_state.vault_load_status = str(exc)
+                saved = None
+                break
+            if saved:
+                loaded_identity = _cand
+                break
     if saved:
+        st.session_state.vault_identity = loaded_identity
         st.session_state.vault_data = saved["vault_data"]
         st.session_state.selected_endpoints = saved.get("selected_endpoints", [])
         st.session_state.gov_linked = saved.get("gov_linked", False)
         st.session_state.exam_deadlines = saved.get("exam_deadlines", {})
+        if saved.get("application_type"):
+            st.session_state.application_type = saved["application_type"]
+        if isinstance(saved.get("choices"), list):
+            st.session_state.choices = saved["choices"]
+        if isinstance(saved.get("exam_cutoffs"), list):
+            st.session_state.exam_cutoffs = saved["exam_cutoffs"]
+        if isinstance(saved.get("allotments"), list):
+            st.session_state.allotments = saved["allotments"]
         # One-time permanent consent: once stored, never ask again.
         # (Older profiles were saved without the flag but only exist
         # because consent was given back then, so treat them as consented.)
@@ -2164,6 +2245,7 @@ if not st.session_state.logged_in:
                         st.session_state.otp_sent = False
                         finish_login(f"{mob}@unisync.phone", f"User {mob[-4:]}")
                         st.session_state.vault_data["personal"].setdefault("mobile", mob)
+                        persist()
                         st.rerun()
                     else:
                         st.error(m)
@@ -2425,6 +2507,7 @@ if selected_step == "Step 1":
         """, unsafe_allow_html=True)
         if st.button("Select Exam Application", key="s_exam", use_container_width=True, type="primary" if st.session_state.application_type == "EXAM" else "secondary"):
             st.session_state.application_type = "EXAM"
+            persist()
             st.rerun()
     with col2:
         st.markdown("""
@@ -2442,6 +2525,7 @@ if selected_step == "Step 1":
         """, unsafe_allow_html=True)
         if st.button("Select Counseling", key="s_couns", use_container_width=True, type="primary" if st.session_state.application_type == "COUNSELING" else "secondary"):
             st.session_state.application_type = "COUNSELING"
+            persist()
             st.rerun()
 
 
@@ -2549,24 +2633,14 @@ elif selected_step == "Step 2":
                             date_label = f"🟡 Upcoming · {exam_date.strftime('%d %b')}"
 
                     exam_label = f"{dot} {ex}" + (f"  {date_label}" if date_label else "")
-                    already_one_selected = len(st.session_state.selected_endpoints) >= 1 and ex not in st.session_state.selected_endpoints
-                    if already_one_selected:
-                        st.checkbox(
-                            f"{exam_label} ⛔ Only 1 allowed - Deselect {st.session_state.selected_endpoints[0]} first",
-                            value=False,
-                            key=f"chk_{cat}_{ex}_{rs}_{ci}",
-                            disabled=True,
-                        )
-                        checked = False
-                    else:
-                        checked = st.checkbox(
-                            exam_label,
-                            value=sel,
-                            key=f"chk_{cat}_{ex}_{rs}_{ci}",
-                        )
+                    checked = st.checkbox(
+                        exam_label,
+                        value=sel,
+                        key=f"chk_{cat}_{ex}_{rs}_{ci}",
+                    )
 
                     if checked and ex not in st.session_state.selected_endpoints:
-                        st.session_state.selected_endpoints = [ex]
+                        st.session_state.selected_endpoints.append(ex)
                         persist()
                         st.rerun()
                     elif not checked and ex in st.session_state.selected_endpoints:
@@ -2666,7 +2740,7 @@ elif selected_step == "Step 3":
     else:
         st.success("✅ All documents ready")
 
-    st.markdown("""<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:6px 10px;margin-bottom:8px;font-size:0.7rem;"><b>Format Guide (System Works):</b> Photo: JPG/PNG 10-200KB White BG | Sign: JPG/PNG 4-30KB | Marksheets: PDF/JPG/PNG Max 2MB | Scorecard: PDF/JPG/PNG Max 2MB | Accepted: JPG, JPEG, PNG, PDF</div>""", unsafe_allow_html=True)
+    st.markdown(f"""<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:6px 10px;margin-bottom:8px;font-size:0.7rem;"><b>Format Guide (exam-wise, auto-applied):</b> Photo: JPG {_photo_preset_label.split('(')[-1].rstrip(')')} White BG | Sign: JPG ({SIGN_SPEC[4]}) | Marksheets: PDF/JPG/PNG Max 2MB | Scorecard: PDF/JPG/PNG Max 2MB | Accepted: JPG, JPEG, PNG, PDF<br><span style="color:#64748b">Note: har exam ka exact size uske official brochure me confirm karein — upar selected exam ke hisab se preset auto-select hota hai.</span></div>""", unsafe_allow_html=True)
 
     gemini_processing_consent = st.checkbox(
         "I consent to send uploaded marksheets to Google Gemini for data extraction",
@@ -2678,10 +2752,30 @@ elif selected_step == "Step 3":
                 del st.session_state[state_key]
 
     SIGN_PRESET = "Signature (350×140, 4-30KB)"
+    # Per-exam photo/sign sizes vary (e.g. JEE/NTA vs NEET vs CUET have
+    # slightly different specs). Pick by selected endpoint; falls back to
+    # the NTA-style defaults. Format guide below updates accordingly.
+    PHOTO_SPEC = (413, 531, 10, 200, "413×531, 10-200KB")
+    SIGN_SPEC = (350, 140, 4, 30, "350×140, 4-30KB")
+    _ep_text = " ".join(st.session_state.get("selected_endpoints") or []).lower()
+    if "neet" in _ep_text or "mcc" in _ep_text:
+        PHOTO_SPEC = (413, 531, 10, 200, "413×531, 10-200KB")
+        SIGN_SPEC = (413, 165, 4, 50, "413×165, 4-50KB")
+    elif "cuet" in _ep_text:
+        PHOTO_SPEC = (413, 531, 10, 200, "413×531, 10-200KB")
+        SIGN_SPEC = (350, 140, 4, 30, "350×140, 4-30KB")
+    elif "bitsat" in _ep_text or "vit" in _ep_text or "srm" in _ep_text:
+        PHOTO_SPEC = (413, 531, 10, 200, "413×531, 10-200KB")
+        SIGN_SPEC = (413, 165, 4, 50, "413×165, 4-50KB")
+    elif "clat" in _ep_text:
+        PHOTO_SPEC = (413, 531, 10, 200, "413×531, 10-200KB")
+        SIGN_SPEC = (350, 140, 4, 30, "350×140, 4-30KB")
+    _photo_preset_label = f"Passport Photo ({PHOTO_SPEC[4]})"
+    SIGN_PRESET = f"Signature ({SIGN_SPEC[4]})"
     if is_counseling or not st.session_state.application_type:
-        items = [("👤 Passport Photo", has_photo, "photo", "JPG/PNG 10-200KB White BG"), ("✍ Signature", has_sign, "sign", "JPG/PNG 4-30KB"), ("🎓 Class 10th", has_10th, "10th", "PDF/JPG/PNG Max 2MB"), ("📝 Class 12th", has_12th, "12th", "PDF/JPG/PNG Max 2MB"), ("📊 Score/Rank", has_score, "score_entry", "AIR/Rank"), ("📄 Scorecard PDF/JPG", has_scorecard, "scorecard", "PDF/JPG/PNG Max 2MB")]
+        items = [("👤 Passport Photo", has_photo, "photo", f"JPG ({PHOTO_SPEC[4]}) White BG"), ("✍ Signature", has_sign, "sign", f"JPG ({SIGN_SPEC[4]})"), ("🎓 Class 10th", has_10th, "10th", "PDF/JPG/PNG Max 2MB"), ("📝 Class 12th", has_12th, "12th", "PDF/JPG/PNG Max 2MB"), ("📊 Score/Rank", has_score, "score_entry", "AIR/Rank"), ("📄 Scorecard PDF/JPG", has_scorecard, "scorecard", "PDF/JPG/PNG Max 2MB")]
     else:
-        items = [("👤 Passport Photo", has_photo, "photo", "JPG/PNG 10-200KB White BG"), ("✍ Signature", has_sign, "sign", "JPG/PNG 4-30KB"), ("🎓 Class 10th", has_10th, "10th", "PDF/JPG/PNG Max 2MB"), ("📝 Class 12th", has_12th, "12th", "PDF/JPG/PNG Max 2MB")]
+        items = [("👤 Passport Photo", has_photo, "photo", f"JPG ({PHOTO_SPEC[4]}) White BG"), ("✍ Signature", has_sign, "sign", f"JPG ({SIGN_SPEC[4]})"), ("🎓 Class 10th", has_10th, "10th", "PDF/JPG/PNG Max 2MB"), ("📝 Class 12th", has_12th, "12th", "PDF/JPG/PNG Max 2MB")]
 
     items.append(("🏷 Category Certificate", has_cat, "category", "PDF/JPG/PNG If Applicable"))
 
@@ -2702,10 +2796,10 @@ elif selected_step == "Step 3":
 
                     if is_photo or is_sign:
                         if is_photo:
-                            target_w, target_h, min_kb, max_kb = 413, 531, 10, 200
-                            preset_name = "Passport Photo (413×531, 10-200KB)"
+                            target_w, target_h, min_kb, max_kb = PHOTO_SPEC[0], PHOTO_SPEC[1], PHOTO_SPEC[2], PHOTO_SPEC[3]
+                            preset_name = _photo_preset_label
                         else:
-                            target_w, target_h, min_kb, max_kb = 350, 140, 4, 30
+                            target_w, target_h, min_kb, max_kb = SIGN_SPEC[0], SIGN_SPEC[1], SIGN_SPEC[2], SIGN_SPEC[3]
                             preset_name = SIGN_PRESET
 
                         f = st.file_uploader(f"Upload {name} - {preset_name} - Any JPG/PNG/WebP (Phone photo OK)", key=f"up_{idx}_{key}", type=["jpg", "jpeg", "png", "webp"], label_visibility="collapsed")
@@ -2774,8 +2868,12 @@ elif selected_step == "Step 3":
                                     review_fields = [
                                         ("Student name", "name"),
                                         ("Father's name", "fatherName"),
+                                        ("Mother's name", "motherName"),
                                         ("Roll number", "roll_no"),
                                         ("Percentage", "percentage"),
+                                        ("Board", "board"),
+                                        ("School", "school"),
+                                        ("Passing year", "year"),
                                     ]
                                     if is_10th_marksheet:
                                         review_fields.insert(2, ("DOB", "dob"))
@@ -2859,52 +2957,107 @@ elif selected_step == "Step 3":
                                                 key=f"marksheet_{form_id}_father_name",
                                             )
                                         st.caption("If the marksheet has no percentage, the best-five estimate is used when five subject totals are detected; otherwise, enter it manually and verify the board's policy.")
-                                        roll_col, secondary_col = st.columns(2)
-                                        with roll_col:
-                                            roll_no = st.text_input(
-                                                "Roll number" + (" ⚠ verify" if _lc("roll_no") else ""),
-                                                value=_fv("roll_no") or pdata.get("roll_no", ""),
-                                                key=f"marksheet_{form_id}_roll_no",
+                                        _mc1, _mc2 = st.columns(2)
+                                        with _mc1:
+                                            mn = st.text_input(
+                                                "Mother's name" + (" ⚠ verify" if _lc("motherName") else ""),
+                                                value=_fv("motherName") or pdata.get("motherName", ""),
+                                                key=f"marksheet_{form_id}_mother_name",
                                             )
+                                        with _mc2:
+                                            bd = st.text_input(
+                                                "Board" + (" ⚠ verify" if _lc("board") else ""),
+                                                value=_fv("board") or pdata.get("board10" if is_10th_marksheet else "board12", ""),
+                                                key=f"marksheet_{form_id}_board",
+                                            )
+                                        _mc3, _mc4 = st.columns(2)
+                                        with _mc3:
+                                            sc = st.text_input(
+                                                "School" + (" ⚠ verify" if _lc("school") else ""),
+                                                value=_fv("school") or pdata.get("school10" if is_10th_marksheet else "school12", ""),
+                                                key=f"marksheet_{form_id}_school",
+                                            )
+                                        with _mc4:
+                                            yr = st.text_input(
+                                                "Passing year" + (" ⚠ verify" if _lc("year") else ""),
+                                                value=_fv("year") or pdata.get("year10" if is_10th_marksheet else "year12", ""),
+                                                key=f"marksheet_{form_id}_year",
+                                            )
+                                with _mc1:
+                                    mn = st.text_input(
+                                        "Mother's name" + (" ⚠ verify" if _lc("motherName") else ""),
+                                        value=_fv("motherName") or pdata.get("motherName", ""),
+                                        key=f"marksheet_{form_id}_mother_name",
+                                    )
+                                with _mc2:
+                                    bd = st.text_input(
+                                        "Board" + (" ⚠ verify" if _lc("board") else ""),
+                                        value=_fv("board") or pdata.get("board10" if is_10th_marksheet else "board12", ""),
+                                        key=f"marksheet_{form_id}_board",
+                                    )
+                                _mc3, _mc4 = st.columns(2)
+                                with _mc3:
+                                    sc = st.text_input(
+                                        "School" + (" ⚠ verify" if _lc("school") else ""),
+                                        value=_fv("school") or pdata.get("school10" if is_10th_marksheet else "school12", ""),
+                                        key=f"marksheet_{form_id}_school",
+                                    )
+                                with _mc4:
+                                    yr = st.text_input(
+                                        "Passing year" + (" ⚠ verify" if _lc("year") else ""),
+                                        value=_fv("year") or pdata.get("year10" if is_10th_marksheet else "year12", ""),
+                                        key=f"marksheet_{form_id}_year",
+                                    )
+                                roll_col, secondary_col = st.columns(2)
+                                with roll_col:
+                                    roll_no = st.text_input(
+                                        "Roll number" + (" ⚠ verify" if _lc("roll_no") else ""),
+                                        value=_fv("roll_no") or pdata.get("roll_no", ""),
+                                        key=f"marksheet_{form_id}_roll_no",
+                                    )
+                                if is_10th_marksheet:
+                                    dob_default = _fv("dob") or ("" if stale_signature_dob else saved_dob)
+                                    with secondary_col:
+                                        dob = st.text_input(
+                                            "DOB (DD-MM-YYYY)" + (" ⚠ verify" if _lc("dob") else ""),
+                                            value=dob_default,
+                                            key=f"marksheet_{form_id}_dob",
+                                        )
+                                    percentage_col = st.container()
+                                else:
+                                    percentage_col = secondary_col
+                                with percentage_col:
+                                    pct = st.text_input(
+                                        "Percentage" + (" ⚠ verify" if _lc("percentage") else ""),
+                                        value=_fv("percentage"),
+                                        key=f"marksheet_{form_id}_percentage",
+                                    )
+                                if st.form_submit_button("Confirm & Save"):
+                                    try:
+                                        ok_pct = 0 < float(pct) <= 100
+                                    except ValueError:
+                                        ok_pct = False
+                                    if not ok_pct:
+                                        st.error("Enter a valid percentage (0-100)")
+                                    else:
+                                        pdata["class10_percentage" if "10th" in name else "class12_percentage"] = pct
+                                        if nm: pdata["name"] = nm
+                                        elif saved_name_is_father or extracted_name_is_father:
+                                            pdata.pop("name", None)
+                                        if fn: pdata["fatherName"] = fn
+                                        if mn: pdata["motherName"] = mn
+                                        if bd: pdata["board10" if is_10th_marksheet else "board12"] = bd
+                                        if sc: pdata["school10" if is_10th_marksheet else "school12"] = sc
+                                        if yr: pdata["year10" if is_10th_marksheet else "year12"] = yr
+                                        if roll_no: pdata["roll_no"] = roll_no
                                         if is_10th_marksheet:
-                                            dob_default = _fv("dob") or ("" if stale_signature_dob else saved_dob)
-                                            with secondary_col:
-                                                dob = st.text_input(
-                                                    "DOB (DD-MM-YYYY)" + (" ⚠ verify" if _lc("dob") else ""),
-                                                    value=dob_default,
-                                                    key=f"marksheet_{form_id}_dob",
-                                                )
-                                            percentage_col = st.container()
-                                        else:
-                                            percentage_col = secondary_col
-                                        with percentage_col:
-                                            pct = st.text_input(
-                                                "Percentage" + (" ⚠ verify" if _lc("percentage") else ""),
-                                                value=_fv("percentage"),
-                                                key=f"marksheet_{form_id}_percentage",
-                                            )
-                                        if st.form_submit_button("Confirm & Save"):
-                                            try:
-                                                ok_pct = 0 < float(pct) <= 100
-                                            except ValueError:
-                                                ok_pct = False
-                                            if not ok_pct:
-                                                st.error("Enter a valid percentage (0-100)")
-                                            else:
-                                                pdata["class10_percentage" if "10th" in name else "class12_percentage"] = pct
-                                                if nm: pdata["name"] = nm
-                                                elif saved_name_is_father or extracted_name_is_father:
-                                                    pdata.pop("name", None)
-                                                if fn: pdata["fatherName"] = fn
-                                                if roll_no: pdata["roll_no"] = roll_no
-                                                if is_10th_marksheet:
-                                                    if dob: pdata["dob"] = dob
-                                                    elif stale_signature_dob:
-                                                        pdata.pop("dob", None)
-                                                st.session_state.vault_data["docs"][name] = f.name
-                                                saved, save_message = save_uploaded_document(key, data)
-                                                st.session_state.document_save_notice = (saved, save_message)
-                                                st.rerun()
+                                            if dob: pdata["dob"] = dob
+                                            elif stale_signature_dob:
+                                                pdata.pop("dob", None)
+                                        st.session_state.vault_data["docs"][name] = f.name
+                                        saved, save_message = save_uploaded_document(key, data)
+                                        st.session_state.document_save_notice = (saved, save_message)
+                                        st.rerun()
                                 elif "Category" in name:
                                     with st.form(f"confirm_{idx}_{key}"):
                                         cat_val = st.selectbox("Category (as on certificate)", ["OBC-NCL", "SC", "ST", "EWS", "General"])
@@ -3224,6 +3377,30 @@ elif selected_step == "Step 4":
                     "Exam rank / score", value=str(score_value or ""),
                     key=preview_widget_key("score", score_value),
                 )
+            st.markdown("**Additional details (used by AutoFill where portals ask)**")
+            _ac1, _ac2 = st.columns(2)
+            with _ac1:
+                preview_gender = st.text_input("Gender", value=str(pers.get("gender") or ""), key=preview_widget_key("gender", pers.get("gender")))
+                preview_nationality = st.text_input("Nationality", value=str(pers.get("nationality") or ""), key=preview_widget_key("nationality", pers.get("nationality")))
+                preview_address = st.text_area("Permanent address", value=str(pers.get("address") or ""), key=preview_widget_key("address", pers.get("address")))
+                preview_city = st.text_input("City", value=str(pers.get("city") or ""), key=preview_widget_key("city", pers.get("city")))
+                preview_state = st.text_input("State (address)", value=str(pers.get("state") or ""), key=preview_widget_key("state", pers.get("state")))
+                preview_pin = st.text_input("PIN code", value=str(pers.get("pin_code") or ""), key=preview_widget_key("pin_code", pers.get("pin_code")))
+            with _ac2:
+                preview_domicile = st.text_input("Domicile state", value=str(pers.get("domicile_state") or ""), key=preview_widget_key("domicile_state", pers.get("domicile_state")))
+                preview_app_no = st.text_input("Application number (if allotted)", value=str(pers.get("application_no") or ""), key=preview_widget_key("application_no", pers.get("application_no")))
+                preview_cat_cert = st.text_input("Category certificate number", value=str(pers.get("category_cert_no") or ""), key=preview_widget_key("category_cert_no", pers.get("category_cert_no")))
+                preview_pwd = st.text_input("PwD status (Yes/No)", value=str(pers.get("pwd_status") or ""), key=preview_widget_key("pwd_status", pers.get("pwd_status")))
+                preview_income = st.text_input("Annual family income (₹)", value=str(pers.get("annual_income") or ""), key=preview_widget_key("annual_income", pers.get("annual_income")))
+                preview_year10 = st.text_input("Class 10 passing year", value=str(pers.get("year10") or ""), key=preview_widget_key("year10", pers.get("year10")))
+                preview_year12 = st.text_input("Class 12 passing year", value=str(pers.get("year12") or ""), key=preview_widget_key("year12", pers.get("year12")))
+            _bc1, _bc2 = st.columns(2)
+            with _bc1:
+                preview_board10 = st.text_input("Class 10 board", value=str(pers.get("board10") or ""), key=preview_widget_key("board10", pers.get("board10")))
+                preview_school10 = st.text_input("Class 10 school", value=str(pers.get("school10") or ""), key=preview_widget_key("school10", pers.get("school10")))
+            with _bc2:
+                preview_board12 = st.text_input("Class 12 board", value=str(pers.get("board12") or ""), key=preview_widget_key("board12", pers.get("board12")))
+                preview_school12 = st.text_input("Class 12 school", value=str(pers.get("school12") or ""), key=preview_widget_key("school12", pers.get("school12")))
             if st.form_submit_button("Save reviewed details", type="primary"):
                 invalid_percentages = []
                 for label, value in (
@@ -3253,6 +3430,14 @@ elif selected_step == "Step 4":
                         "category": preview_category,
                         "class10_percentage": preview_class10,
                         "class12_percentage": preview_class12,
+                        "gender": preview_gender, "nationality": preview_nationality,
+                        "address": preview_address, "city": preview_city,
+                        "state": preview_state, "pin_code": preview_pin,
+                        "domicile_state": preview_domicile, "application_no": preview_app_no,
+                        "category_cert_no": preview_cat_cert, "pwd_status": preview_pwd,
+                        "annual_income": preview_income,
+                        "board10": preview_board10, "school10": preview_school10, "year10": preview_year10,
+                        "board12": preview_board12, "school12": preview_school12, "year12": preview_year12,
                     }
                     for field, value in reviewed_fields.items():
                         st.session_state.vault_data["personal"][field] = value.strip()
@@ -3294,7 +3479,11 @@ elif selected_step == "Step 4":
     if st.session_state.selected_autofill:
         st.success(f"✅ {len(st.session_state.selected_autofill)} AutoFill method selected")
         if data and st.session_state.selected_endpoints:
-            selected_exam = st.session_state.selected_endpoints[0]
+            selected_exam = st.selectbox(
+                "Open this exam/counselling portal", st.session_state.selected_endpoints,
+                key="autofill_portal_choice",
+                help="Aap jitne exams chunein, un sabke liye AutoFill data taiyar rahega — portal yahan se choose karein.",
+            ) if len(st.session_state.selected_endpoints) > 1 else st.session_state.selected_endpoints[0]
             portal = get_direct(selected_exam)
             portal_host = (urlsplit(portal).hostname or "").lower()
             extension_supports_portal = any(
@@ -3407,9 +3596,9 @@ elif selected_step == "Step 4":
 
     st.markdown("---")
     if st.session_state.selected_endpoints:
-        st.markdown(f"#### 🎯 Apply Now - {esc(st.session_state.selected_endpoints[0])} - Click to Apply")
+        st.markdown(f"#### 🎯 Apply Now — {len(st.session_state.selected_endpoints)} exam(s) selected - Official portal links below")
     else:
-        st.markdown("#### 🎯 Apply Now - Select 1 exam in Step 2 first - Then Apply Button Will Appear")
+        st.markdown("#### 🎯 Apply Now - Step 2 me exam(s) select karein - Phir official portal links yahan dikhenge")
 
     if not st.session_state.selected_endpoints:
         st.info("Select exams in Step 2 to filter - Showing all popular exams below")
@@ -3527,6 +3716,7 @@ elif selected_step == "Step 5":
                 "priority": len(st.session_state.choices) + 1,
             })
             st.success(f"Added {new_college.strip()} - {new_branch.strip()}")
+            persist()
             st.rerun()
         else:
             st.error("Enter a valid exam, institute type, institute, and program/course.")
@@ -3555,16 +3745,19 @@ elif selected_step == "Step 5":
                     st.session_state.choices[idx - 1], st.session_state.choices[idx] = (
                         st.session_state.choices[idx], st.session_state.choices[idx - 1]
                     )
+                    persist()
                     st.rerun()
             with c4:
                 if st.button("↓", key=f"move_choice_down_{idx}", disabled=idx == len(st.session_state.choices) - 1):
                     st.session_state.choices[idx + 1], st.session_state.choices[idx] = (
                         st.session_state.choices[idx], st.session_state.choices[idx + 1]
                     )
+                    persist()
                     st.rerun()
             with c5:
                 if st.button("❌", key=f"del_choice_{idx}"):
                     st.session_state.choices.pop(idx)
+                    persist()
                     st.rerun()
         st.download_button(
             "📥 Download Choice List JSON",
@@ -3575,6 +3768,7 @@ elif selected_step == "Step 5":
         )
         if st.button("🧹 Clear All Choices", key="clear_choices"):
             st.session_state.choices = []
+            persist()
             st.rerun()
     else:
         st.caption("Add choices for one or more exams. Step 6 compares each choice only with matching official records.")
@@ -3604,6 +3798,7 @@ elif selected_step == "Step 5":
                 != re.sub(r"[^a-z0-9]+", "", feed_exam.casefold())
             ]
             st.session_state.exam_cutoffs = retained_rows + refreshed_rows
+            persist()
             st.success(f"Refreshed {len(refreshed_rows):,} official rows for {feed_exam}.")
 
     cutoff_file = st.file_uploader(
@@ -3627,6 +3822,7 @@ elif selected_step == "Step 5":
                 if re.sub(r"[^a-z0-9]+", "", row["exam"].casefold()) not in replaced_exams
             ]
             st.session_state.exam_cutoffs = retained_rows + uploaded_rows
+            persist()
             years_loaded = sorted({row["year"] for row in uploaded_rows})
             st.success(
                 f"Loaded {len(uploaded_rows):,} verified cutoff rows for "
@@ -3695,6 +3891,7 @@ elif selected_step == "Step 6":
                     "date": str(reporting_date)
                 })
                 st.success(f"Saved: {tracker_exam} - {round_no.strip()} - {allotment_status}")
+                persist()
                 st.rerun()
 
     if st.session_state.allotments:
