@@ -3544,7 +3544,7 @@ elif selected_step == "Step 4":
                         handoffTimer = window.setTimeout(() => {{
                           pingRequestId = null;
                           if (portalTab) portalTab.close();
-                          status.textContent = 'Pehle Extension Install karo - UniSync AutoFill ZIP download karke install/reload karo, phir try karo.';
+                          status.textContent = 'Please install the extension first — download the UniSync AutoFill ZIP, install/reload it, then try again.';
                           continueButton.disabled = false;
                         }}, 2000);
                       }});
@@ -3558,7 +3558,7 @@ elif selected_step == "Step 4":
                         "On that site, click the extension and Fill this page. UniSync will not upload documents or submit the form."
                     )
         elif not st.session_state.selected_endpoints:
-            st.info("Step 2 me exam/counselling select karein - wahi yahan use hoga, dobara select ki zaroorat nahi.")
+            st.info("Your Step 2 exam/counselling selection will be used here automatically — no need to select it again.")
         with st.expander("Manual setup / JSON backup"):
             st.caption("Install the extension once, then use the one-click handoff above. JSON copy is available as a fallback.")
             st.code(json_str, language="json")
@@ -3576,13 +3576,13 @@ elif selected_step == "Step 4":
     if st.session_state.selected_endpoints:
         st.markdown(f"#### 🎯 Apply Now — {len(st.session_state.selected_endpoints)} exam(s) selected - Official portal links below")
     else:
-        st.markdown("#### 🎯 Apply Now - Step 2 me exam(s) select karein - Phir official portal links yahan dikhenge")
+        st.markdown("#### 🎯 Apply Now — select exam(s) in Step 2; official portal links will appear here")
 
     if not st.session_state.selected_endpoints:
-        st.info("Step 2 me exam/counselling select karein - wahi yahan dikhega. Dobara select karne ki zaroorat nahi.")
+        st.info("Select exams in Step 2 — they will appear here. No need to select them again.")
         display_endpoints = []
     else:
-        st.caption("Step 2 me select kiye exams ke official links:")
+        st.caption("Official links for the exams selected in Step 2:")
         display_endpoints = st.session_state.selected_endpoints
 
     cols = st.columns(2)
