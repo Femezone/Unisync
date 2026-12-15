@@ -943,6 +943,30 @@ function fillForm(D) {
 """
 
 
+EXTENSION_README = """UniSync AutoFill - Chrome Extension (install guide)
+
+INSTALL (ek baar):
+  1. Is ZIP ko kisi folder me extract karo (jaise Desktop\\unisync-extension).
+  2. Chrome me chrome://extensions kholo.
+  3. Upar-right corner me "Developer mode" ON karo.
+  4. "Load unpacked" dabao aur extracted folder select karo.
+     (ZIP file hi select mat karna - folder select karna hai.)
+
+UPDATE (code badalne par aaya naya ZIP):
+  1. Purane folder ki files naye ZIP se replace karo (folder wahi rakho).
+  2. chrome://extensions me "UniSync AutoFill" card par Reload dabao.
+
+USE:
+  1. UniSync app (Step 4) me "Continue to <exam>" dabao.
+  2. Portal khulega - wahap toolbar me UniSync extension icon dabao.
+  3. "Fill this page" dabao; fields bharenge (green outline), phir har
+     field khud check karke hi submit karna.
+  4. Agar fill na ho to pehle chrome://extensions se Reload karo.
+
+Note: extension sirf localhost (is app) aur allowlist exam sites par chalta hai.
+"""
+
+
 def create_extension_zip() -> bytes:
     app_origins = _extension_app_origins(st.context.url)
     manifest = {
@@ -965,6 +989,7 @@ def create_extension_zip() -> bytes:
         zf.writestr("popup.html", POPUP_HTML)
         zf.writestr("popup.js", POPUP_JS.replace("__ALLOWED__", json.dumps(ALLOWED_HOSTS)))
         zf.writestr("handoff.js", HANDOFF_JS.replace("__APP_ORIGINS__", json.dumps(app_origins)))
+        zf.writestr("README.txt", EXTENSION_README)
         zf.writestr("background.js", BACKGROUND_JS.replace("__APP_ORIGINS__", json.dumps(app_origins)))
     return buf.getvalue()
 
@@ -1028,6 +1053,42 @@ def _gemini_request_error(exc, task):
     return f"Gemini could not complete {task}. Check the API key, quota, and network, then try again."
 
 
+# Quota model-wise hoti hai: ek model ki daily limit khatm hone par dusra
+# model aksar chal jata hai. Isliye primary ke baad lite models fallback
+# ke roop me try kiye jate hain (sab fail hone par hi error dikhta hai).
+GEMINI_FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+
+
+def _gemini_model_chain():
+    primary = os.environ.get("GEMINI_MODEL", "gemini-3.6-flash")
+    chain = []
+    for model in [primary] + GEMINI_FALLBACK_MODELS:
+        if model and model not in chain:
+            chain.append(model)
+    return chain
+
+
+def _generate_with_fallback(client, contents, config=None):
+    """Har model ko ek-ek karke try karo; jo pehle chal jaye wahi use karo.
+    (model_name, response) return karta hai."""
+    last_error = None
+    for model in _gemini_model_chain():
+        try:
+            if config is not None:
+                response = client.models.generate_content(
+                    model=model, contents=contents, config=config
+                )
+            else:
+                response = client.models.generate_content(
+                    model=model, contents=contents
+                )
+            return model, response
+        except Exception as exc:  # 429 quota / 503 demand / 404 - agla try karo
+            last_error = exc
+            print(f"Gemini model {model} failed ({type(exc).__name__}); trying next model")
+    raise RuntimeError(_gemini_request_error(last_error, "the request")) from last_error
+
+
 def extract_text(data: bytes, kind: str):
     mime_type = {
         "pdf": "application/pdf",
@@ -1063,9 +1124,9 @@ def extract_text(data: bytes, kind: str):
     )
     try:
         client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model=os.environ.get("GEMINI_MODEL", "gemini-3.6-flash"),
-            contents=[
+        _model_used, response = _generate_with_fallback(
+            client,
+            [
                 prompt,
                 types.Part.from_bytes(data=data, mime_type=mime_type),
             ],
@@ -1152,10 +1213,7 @@ def generate_student_support(prompt: str, attachment=None):
 
     try:
         client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model=os.environ.get("GEMINI_MODEL", "gemini-3.6-flash"),
-            contents=contents,
-        )
+        _model_used, response = _generate_with_fallback(client, contents)
     except Exception as exc:
         print(f"Gemini student-support error: {type(exc).__name__}")
         raise RuntimeError(_gemini_request_error(exc, "the AI request")) from exc
@@ -2338,18 +2396,102 @@ STEP_LABELS = {
     "Step 7": "🤖 Step 7 · AI Support",
     "Scholarships": "💰 Scholarships",
 }
-STEP_DISPLAY = {
-    name: (("✅ " if _done.get(name) else "") + label)
-    for name, label in STEP_LABELS.items()
-}
-selected_label = st.sidebar.radio(
+# --- Navigation state -------------------------------------------------------
+# Purani dikkat: sidebar radio ke labels step complete hone par badal jate
+# the (✅ prefix), jisसे Streamlit radio ko pehle option (Step 1) par reset
+# kar deta tha - isliye Step 2 se Step 1 par bounce hota tha.
+# Fix: (1) radio labels hamesha stable, (2) current step apni alag
+# session-state key me, (3) auto-advance ke liye pending-navigation key,
+# (4) sidebar radio ka key current step ke hisab se dynamic - taaki
+# browser frontend bhi programmatic navigation ko turant follow kare.
+STEP_ORDER = ["Step 1", "Step 2", "Step 3", "Step 4", "Step 5", "Step 6", "Step 7", "Scholarships"]
+STEP_NAV_LABELS = [STEP_LABELS[name] for name in STEP_ORDER]
+
+
+def step_is_complete(step_name):
+    """Step complete = uski required selection ho gayi hai. Steps 4-7 aur
+    Scholarships optional hain, isliye kabhi block nahi karte."""
+    if step_name == "Step 1":
+        return bool(st.session_state.application_type)
+    if step_name == "Step 2":
+        return len(st.session_state.selected_endpoints) > 0
+    if step_name == "Step 3":
+        return is_step3_done
+    if step_name == "Step 4":
+        return is_step3_done
+    return False
+
+
+def first_incomplete_step():
+    for name in STEP_ORDER[:4]:
+        if not step_is_complete(name):
+            return name
+    return "Step 5"
+
+
+def go_to_step(step_name):
+    """Auto-advance: agle rerun me is step par le jao."""
+    st.session_state["unisync_pending_nav"] = step_name
+
+
+def _maybe_auto_advance_from_step3():
+    """Step 3 (photo + signature + 10th) pehli baar complete hote hi
+    Step 4 par le jao. 'adv3_done' guard hai taaki user Step 4 se wapas
+    aakar dusra doc upload kare to doosri baar zabardasti na ho.
+    NOTE: completion yahin fresh vault_data se ginna zaroori hai - module-level
+    is_step3_done isi run ke shuru me calculate hota hai, isliye save ke baad
+    wale run me woh purani (False) value dikhata hai."""
+    vd = st.session_state.vault_data
+    _p = vd.get("personal", {})
+    _docs = vd.get("docs", {})
+    _done_now = (
+        any("Photo" in k for k in _docs) or _p.get("photo_uploaded", False)
+    ) and (
+        any("Sign" in k for k in _docs) or _p.get("sign_uploaded", False)
+    ) and (
+        any("10th" in k for k in _docs) or bool(_p.get("class10_percentage"))
+    )
+    if _done_now and not st.session_state.get("unisync_adv3_done"):
+        st.session_state["unisync_adv3_done"] = True
+        go_to_step("Step 4")
+        return True
+    return False
+
+
+# Queued navigation (auto-advance) ko kisi bhi widget se pehle apply karo.
+_pending = st.session_state.pop("unisync_pending_nav", None)
+if _pending in STEP_ORDER:
+    st.session_state["unisync_current_step"] = _pending
+
+if "unisync_current_step" not in st.session_state:
+    # Returning user apne pehle adhure step par land kare, Step 1 par nahi.
+    st.session_state["unisync_current_step"] = first_incomplete_step()
+
+_current = st.session_state["unisync_current_step"]
+if _current not in STEP_LABELS:
+    _current = "Step 1"
+    st.session_state["unisync_current_step"] = _current
+
+# Sidebar radio: options par ✅ prefix lagakar purana look wapas - lekin
+# programmatic navigation (auto-advance) ke liye key dynamic rakha hai,
+# taaki naya widget usi step par khule jis par user ko jana hai.
+_nav_options = [
+    (("✅ " if step_is_complete(name) else "") + STEP_LABELS[name])
+    for name in STEP_ORDER
+]
+_nav_key = f"unisync_nav_{_current}_" + ("_done" if tuple(_done.get(n, False) for n in STEP_ORDER) == (True, True, True) else "_live")
+_nav_label = st.sidebar.radio(
     "📊 Dashboard Navigation",
-    list(STEP_DISPLAY.values()),
-    key="unisync_nav",
+    _nav_options,
+    index=_nav_options.index(STEP_LABELS[_current]) if not step_is_complete(_current) else _nav_options.index("✅ " + STEP_LABELS[_current]),
+    key=_nav_key,
 )
 selected_step = next(
-    name for name, disp in STEP_DISPLAY.items() if disp == selected_label
+    name for name, opt in zip(STEP_ORDER, _nav_options) if opt == _nav_label
 )
+if selected_step != _current:
+    st.session_state["unisync_current_step"] = selected_step
+    _current = selected_step
 
 # Account block at the bottom of the sidebar.
 with st.sidebar:
@@ -2490,6 +2632,8 @@ if selected_step == "Step 1":
         if st.button("Select Exam Application", key="s_exam", use_container_width=True, type="primary" if st.session_state.application_type == "EXAM" else "secondary"):
             st.session_state.application_type = "EXAM"
             persist()
+            # Auto-advance: Step 1 is complete the moment a type is chosen.
+            go_to_step("Step 2")
             st.rerun()
     with col2:
         st.markdown("""
@@ -2508,8 +2652,9 @@ if selected_step == "Step 1":
         if st.button("Select Counseling", key="s_couns", use_container_width=True, type="primary" if st.session_state.application_type == "COUNSELING" else "secondary"):
             st.session_state.application_type = "COUNSELING"
             persist()
+            # Auto-advance: Step 1 is complete the moment a type is chosen.
+            go_to_step("Step 2")
             st.rerun()
-
 
 elif selected_step == "Step 2":
     # ---------------- STEP 2 ----------------
@@ -2624,6 +2769,12 @@ elif selected_step == "Step 2":
                     if checked and ex not in st.session_state.selected_endpoints:
                         st.session_state.selected_endpoints.append(ex)
                         persist()
+                        # Auto-advance on the FIRST selection only: the student
+                        # may tick more exams afterwards from Step 3's Back
+                        # button / sidebar. This also fixes the old bounce
+                        # back to Step 1 (caused by the sidebar labels changing).
+                        if len(st.session_state.selected_endpoints) == 1:
+                            go_to_step("Step 3")
                         st.rerun()
                     elif not checked and ex in st.session_state.selected_endpoints:
                         st.session_state.selected_endpoints.remove(ex)
@@ -2965,81 +3116,57 @@ elif selected_step == "Step 3":
                                                 value=_fv("year") or pdata.get("year10" if is_10th_marksheet else "year12", ""),
                                                 key=f"marksheet_{form_id}_year",
                                             )
-                                with _mc1:
-                                    mn = st.text_input(
-                                        "Mother's name" + (" ⚠ verify" if _lc("motherName") else ""),
-                                        value=_fv("motherName") or pdata.get("motherName", ""),
-                                        key=f"marksheet_{form_id}_mother_name",
-                                    )
-                                with _mc2:
-                                    bd = st.text_input(
-                                        "Board" + (" ⚠ verify" if _lc("board") else ""),
-                                        value=_fv("board") or pdata.get("board10" if is_10th_marksheet else "board12", ""),
-                                        key=f"marksheet_{form_id}_board",
-                                    )
-                                _mc3, _mc4 = st.columns(2)
-                                with _mc3:
-                                    sc = st.text_input(
-                                        "School" + (" ⚠ verify" if _lc("school") else ""),
-                                        value=_fv("school") or pdata.get("school10" if is_10th_marksheet else "school12", ""),
-                                        key=f"marksheet_{form_id}_school",
-                                    )
-                                with _mc4:
-                                    yr = st.text_input(
-                                        "Passing year" + (" ⚠ verify" if _lc("year") else ""),
-                                        value=_fv("year") or pdata.get("year10" if is_10th_marksheet else "year12", ""),
-                                        key=f"marksheet_{form_id}_year",
-                                    )
-                                roll_col, secondary_col = st.columns(2)
-                                with roll_col:
-                                    roll_no = st.text_input(
-                                        "Roll number" + (" ⚠ verify" if _lc("roll_no") else ""),
-                                        value=_fv("roll_no") or pdata.get("roll_no", ""),
-                                        key=f"marksheet_{form_id}_roll_no",
-                                    )
-                                if is_10th_marksheet:
-                                    dob_default = _fv("dob") or ("" if stale_signature_dob else saved_dob)
-                                    with secondary_col:
-                                        dob = st.text_input(
-                                            "DOB (DD-MM-YYYY)" + (" ⚠ verify" if _lc("dob") else ""),
-                                            value=dob_default,
-                                            key=f"marksheet_{form_id}_dob",
-                                        )
-                                    percentage_col = st.container()
-                                else:
-                                    percentage_col = secondary_col
-                                with percentage_col:
-                                    pct = st.text_input(
-                                        "Percentage" + (" ⚠ verify" if _lc("percentage") else ""),
-                                        value=_fv("percentage"),
-                                        key=f"marksheet_{form_id}_percentage",
-                                    )
-                                if st.form_submit_button("Confirm & Save"):
-                                    try:
-                                        ok_pct = 0 < float(pct) <= 100
-                                    except ValueError:
-                                        ok_pct = False
-                                    if not ok_pct:
-                                        st.error("Enter a valid percentage (0-100)")
-                                    else:
-                                        pdata["class10_percentage" if "10th" in name else "class12_percentage"] = pct
-                                        if nm: pdata["name"] = nm
-                                        elif saved_name_is_father or extracted_name_is_father:
-                                            pdata.pop("name", None)
-                                        if fn: pdata["fatherName"] = fn
-                                        if mn: pdata["motherName"] = mn
-                                        if bd: pdata["board10" if is_10th_marksheet else "board12"] = bd
-                                        if sc: pdata["school10" if is_10th_marksheet else "school12"] = sc
-                                        if yr: pdata["year10" if is_10th_marksheet else "year12"] = yr
-                                        if roll_no: pdata["roll_no"] = roll_no
+                                        roll_col, secondary_col = st.columns(2)
+                                        with roll_col:
+                                            roll_no = st.text_input(
+                                                "Roll number" + (" ⚠ verify" if _lc("roll_no") else ""),
+                                                value=_fv("roll_no") or pdata.get("roll_no", ""),
+                                                key=f"marksheet_{form_id}_roll_no",
+                                            )
                                         if is_10th_marksheet:
-                                            if dob: pdata["dob"] = dob
-                                            elif stale_signature_dob:
-                                                pdata.pop("dob", None)
-                                        st.session_state.vault_data["docs"][name] = f.name
-                                        saved, save_message = save_uploaded_document(key, data)
-                                        st.session_state.document_save_notice = (saved, save_message)
-                                        st.rerun()
+                                            dob_default = _fv("dob") or ("" if stale_signature_dob else saved_dob)
+                                            with secondary_col:
+                                                dob = st.text_input(
+                                                    "DOB (DD-MM-YYYY)" + (" ⚠ verify" if _lc("dob") else ""),
+                                                    value=dob_default,
+                                                    key=f"marksheet_{form_id}_dob",
+                                                )
+                                            percentage_col = st.container()
+                                        else:
+                                            percentage_col = secondary_col
+                                        with percentage_col:
+                                            pct = st.text_input(
+                                                "Percentage" + (" ⚠ verify" if _lc("percentage") else ""),
+                                                value=_fv("percentage"),
+                                                key=f"marksheet_{form_id}_percentage",
+                                            )
+                                        if st.form_submit_button("Confirm & Save"):
+                                            try:
+                                                ok_pct = 0 < float(pct) <= 100
+                                            except ValueError:
+                                                ok_pct = False
+                                            if not ok_pct:
+                                                st.error("Enter a valid percentage (0-100)")
+                                            else:
+                                                pdata["class10_percentage" if "10th" in name else "class12_percentage"] = pct
+                                                if nm: pdata["name"] = nm
+                                                elif saved_name_is_father or extracted_name_is_father:
+                                                    pdata.pop("name", None)
+                                                if fn: pdata["fatherName"] = fn
+                                                if mn: pdata["motherName"] = mn
+                                                if bd: pdata["board10" if is_10th_marksheet else "board12"] = bd
+                                                if sc: pdata["school10" if is_10th_marksheet else "school12"] = sc
+                                                if yr: pdata["year10" if is_10th_marksheet else "year12"] = yr
+                                                if roll_no: pdata["roll_no"] = roll_no
+                                                if is_10th_marksheet:
+                                                    if dob: pdata["dob"] = dob
+                                                    elif stale_signature_dob:
+                                                        pdata.pop("dob", None)
+                                                st.session_state.vault_data["docs"][name] = f.name
+                                                saved, save_message = save_uploaded_document(key, data)
+                                                st.session_state.document_save_notice = (saved, save_message)
+                                                _maybe_auto_advance_from_step3()
+                                                st.rerun()
                                 elif "Category" in name:
                                     with st.form(f"confirm_{idx}_{key}"):
                                         cat_val = st.selectbox("Category (as on certificate)", ["OBC-NCL", "SC", "ST", "EWS", "General"])
@@ -3048,6 +3175,7 @@ elif selected_step == "Step 3":
                                             st.session_state.vault_data["docs"][name] = f.name
                                             saved, save_message = save_uploaded_document(key, data)
                                             st.session_state.document_save_notice = (saved, save_message)
+                                            _maybe_auto_advance_from_step3()
                                             st.rerun()
                                 else:
                                     st.session_state.vault_data["docs"][name] = f.name
@@ -3058,6 +3186,7 @@ elif selected_step == "Step 3":
                                         if saved else
                                         f"{name} is available for this session only. {save_message}",
                                     )
+                                    _maybe_auto_advance_from_step3()
                                     st.rerun()
             else:
                 st.markdown(f"""<div style="border:1px solid #86efac;background:#f0fdf4;border-radius:6px;padding:6px;margin-bottom:4px;min-height:50px;"><b style="color:#15803d;font-size:0.75rem;">✅ {name}</b><br><span style="font-size:0.6rem;color:#166534;">{esc(docs.get(name, 'Ready'))} | {fmt}</span></div>""", unsafe_allow_html=True)
@@ -3509,8 +3638,11 @@ elif selected_step == "Step 4":
                             data: reviewedData
                           }}, window.location.origin);
                           handoffTimer = window.setTimeout(() => {{
-                            if (portalTab) portalTab.close();
-                            status.textContent = 'The extension did not accept the data. Reload UniSync AutoFill and try again.';
+                            if (portalTab && !portalTab.closed) {{
+                              try {{ portalTab.location.replace(examUrl); }} catch(e) {{}}
+                            }}
+                            portalTab = null;
+                            status.textContent = 'Extension ne data accept nahi kiya - portal khul gaya hai. Extension reload karke phir try karo.';
                             continueButton.disabled = false;
                           }}, 8000);
                           return;
@@ -3518,7 +3650,10 @@ elif selected_step == "Step 4":
                         if (event.data.type !== 'unisync-handoff-result') return;
                         window.clearTimeout(handoffTimer);
                         if (!event.data.ok) {{
-                          if (portalTab) portalTab.close();
+                          if (portalTab && !portalTab.closed) {{
+                            try {{ portalTab.location.replace(examUrl); }} catch(e) {{}}
+                          }}
+                          portalTab = null;
                           status.textContent = event.data.message || 'Could not send data to the extension.';
                           continueButton.disabled = false;
                           return;
@@ -3528,12 +3663,8 @@ elif selected_step == "Step 4":
                       }});
 
                       continueButton.addEventListener('click', () => {{
-                        if (portalTab) portalTab.close();
+                        if (portalTab) {{ try {{ portalTab.close(); }} catch(e) {{}} portalTab = null; }}
                         portalTab = window.open('about:blank', '_blank');
-                        if (!portalTab) {{
-                          status.textContent = 'Your browser blocked the new tab. Allow pop-ups for UniSync and try again.';
-                          return;
-                        }}
                         continueButton.disabled = true;
                         status.textContent = 'Checking for UniSync AutoFill…';
                         pingRequestId = Date.now() + '-' + Math.random().toString(36).slice(2);
@@ -3543,8 +3674,16 @@ elif selected_step == "Step 4":
                         }}, window.location.origin);
                         handoffTimer = window.setTimeout(() => {{
                           pingRequestId = null;
-                          if (portalTab) portalTab.close();
-                          status.textContent = 'Please install the extension first — download the UniSync AutoFill ZIP, install/reload it, then try again.';
+                          // Extension nahi mila (2s me pong nahi): pehle portal
+                          // khud khol do - blank tab kabhi khula na rahe.
+                          if (portalTab && !portalTab.closed) {{
+                            try {{ portalTab.location.replace(examUrl); }}
+                            catch(e) {{}}
+                          }} else {{
+                            window.open(examUrl, '_blank');
+                          }}
+                          portalTab = null;
+                          status.textContent = 'UniSync AutoFill extension nahi mila - portal khul gaya hai. AutoFill ke liye extension install/reload karo (Download Extension button), phir Continue dabao.';
                           continueButton.disabled = false;
                         }}, 2000);
                       }});
